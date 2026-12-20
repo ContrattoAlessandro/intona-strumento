@@ -30,3 +30,12 @@ test('silenzio e rumore puro non danno una nota affidabile', () => {
   const r = detectPitch(tone(100, { amps: [0], noise: 0.1 }), 48000);
   assert.ok(r.hz === null || r.clarity < 0.85);
 });
+
+for (const [name, options] of Object.entries(cases)) {
+  test(`note acute, da 400 a 1500 Hz: ${name}`, () => {
+    for (let hz = 400; hz <= 1500; hz *= 1.037) {
+      const r = detectPitch(tone(hz, options), 48000, true);
+      assert.ok(r.hz && Math.abs(centsBetween(r.hz, hz)) < 1, `${hz.toFixed(0)} Hz: ${r.hz}`);
+    }
+  });
+}

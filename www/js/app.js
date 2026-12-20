@@ -1,5 +1,9 @@
-import { INSTRUMENTS, VALVE_SEMITONES, noteInfo, slidesFor } from './instruments.js';
-import { TOLERANCE, pullForCents } from './acoustics.js';
+import { FAMILIES, configFromId, noteInfo, optionsFor, resolveInstrument } from './instruments.js';
+import { TOLERANCE, midiToHz } from './acoustics.js';
+import {
+  blockedPlan, closeSlidesText, fingerText, insteadText, liveTip, lowerFirst, noteLabel, playedWith, pressText,
+} from './texts.js';
+import { emptyData, loadSaved, setupFor } from './storage.js';
 import { Session } from './session.js';
 import { NoteTracker } from './tracker.js';
 import { Listener, microphoneProblem } from './audio.js';
@@ -10,15 +14,14 @@ const app = document.getElementById('app');
 const simulated = new URLSearchParams(location.search).get('sim') === '1';
 const STORE = simulated ? 'intona-sim' : 'intona';
 const WARMUP_SECONDS = 5 * 60;
+const HIGH_NOTE = 400; // hertz: da qui in su l'ascolto è più fine
 
 // --- Dati salvati sul dispositivo ---
 
-const saved = { a4: 442, valves: { euphonium: 4, tuba: 4 }, last: {}, limits: {}, session: null };
+let saved = emptyData();
 let session = null;
 try {
-  const { tubaValves, ...stored } = JSON.parse(localStorage.getItem(STORE)) ?? {};
-  Object.assign(saved, stored);
-  if (tubaValves) saved.valves.tuba = tubaValves; // formato della prima versione
+  saved = loadSaved(JSON.parse(localStorage.getItem(STORE)));
   if (saved.session) session = Session.restore(saved.session);
 } catch {
   saved.session = null; // dati illeggibili: si riparte da capo
@@ -26,7 +29,7 @@ try {
 
 function save() {
   saved.session = session;
-  if (session) saved.limits[session.instrumentId] = session.limits;
+  if (session) saved.limits[session.instrument.id] = session.limits;
   try {
     localStorage.setItem(STORE, JSON.stringify(saved));
   } catch { /* memoria non disponibile: l'app funziona lo stesso */ }
@@ -41,19 +44,6 @@ const signed = (c) => {
 const exact = (c) => Math.round(c) === 0;
 const pitchWord = (c) => (exact(c) ? 'perfettamente intonate'
   : `${c > 0 ? 'crescenti' : 'calanti'} di ${Math.abs(Math.round(c))} cent`);
-const ordinals = (press) => press.map((p) => `${p}°`).join(', ').replace(/, (?=[^,]*$)/, ' e ');
-const pressText = (press) => (press.length ? `Premi ${ordinals(press)}` : 'Senza premere pistoni');
-const playedWith = (press) => (press.length ? `con ${ordinals(press)}` : 'a vuoto');
-
-/** "Sib acuto" e "Sib grave" quando la stessa pompa usa due volte lo stesso nome. */
-function noteLabel(note, notes) {
-  const { name } = noteInfo(note.midi);
-  const twin = notes.find((n) => n.midi !== note.midi && noteInfo(n.midi).name === name);
-  return twin ? `${name} ${note.midi > twin.midi ? 'acuto' : 'grave'}` : name;
-}
-
-const fingerText = (press) => (press.length ? `con ${press.join('+')}` : 'a vuoto');
-const insteadText = (pick, normal) => `${fingerText(pick.press)} invece ${normal.press.length ? `di ${normal.press.join('+')}` : 'che a vuoto'}`;
 const moveCents = (from, to) => `da ${signed(from)} a ${signed(to)} cent`;
 const button = (kind, act, text) => `<button class="${kind}" data-act="${act}">${text}</button>`;
 
@@ -64,8 +54,8 @@ const stepper = (id, label, mm) => `<div class="stepper"><span id="label-${id}">
   <button data-act="more" data-id="${id}" aria-label="Un millimetro in più">+</button></div>`;
 
 /** Una nota per riga, con il pentagramma per distinguere le ottave. */
-const noteRow = (midi, title, detail) => `<li>${staffDrawing(midi)}
-  <div><b>${noteInfo(midi).name}</b> ${title}<small>${detail}</small></div></li>`;
+const noteRow = ({ reading }, midi, title, detail) => `<li>${staffDrawing(midi, reading)}
+  <div><b>${noteInfo(midi, reading).name}</b> ${title}<small>${detail}</small></div></li>`;
 
 // --- Schermate ---
 
@@ -78,6 +68,12 @@ function layout(kind, hero, desk) {
 const plainBar = (text) => `<header class="bar"><span class="who">${text}</span><button class="quiet" data-act="home">Esci</button></header>`;
 
 function stepsBar() {
+  const { slides, step } = session;
+  if (slides.length > 6) {
+    return `<header class="bar"><div class="steps-many"><p>Pompa ${step + 1} di ${slides.length}: <b>${slides[step].short}</b></p>
+      <progress max="${slides.length}" value="${step}" aria-hidden="true"></progress></div>
+      <button class="quiet" data-act="home">Esci</button></header>`;
+  }
   const items = session.slides.map((s, i) => {
     const state = i < session.step ? 'past' : i === session.step ? 'now' : 'next';
     const value = i < session.step ? `${session.positions[s.id]} mm` : '';
@@ -89,29 +85,44 @@ function stepsBar() {
 
 function showHome() {
   stopListening();
-  const choices = Object.values(INSTRUMENTS).map((i) => `
-    <button class="pick" data-act="pick" data-id="${i.id}">${instrumentDrawing(i.id, saved.valves[i.id])}<span>${i.name}</span></button>`).join('');
-  const last = Object.values(saved.last).map((l) => {
+  const choices = Object.entries(FAMILIES).map(([id, family]) => `
+    <button class="pick" data-act="pick" data-id="${id}">${instrumentDrawing(resolveInstrument(setupFor(saved, id)))}<span>${family.name}</span></button>`).join('');
+  const last = Object.entries(saved.last).sort(([, a], [, b]) => b.date - a.date).map(([id, l]) => {
     const when = new Date(l.date).toLocaleDateString('it-IT', { day: 'numeric', month: 'long' });
-    return `<button class="row" data-act="last" data-id="${l.instrumentId}">
-      <span>${INSTRUMENTS[l.instrumentId].name}, intonazione del ${when}</span><b>Rivedi</b></button>`;
+    return `<button class="row" data-act="last" data-id="${id}">
+      <span>${resolveInstrument(l.config).title}. Intonazione del ${when}</span><b>Rivedi</b></button>`;
   }).join('');
   const resume = session
-    ? button('primary', 'resume', `Riprendi ${session.instrument.name.toLowerCase()}, ${session.retouch ? 'ritocco finale' : session.slide.name.toLowerCase()}`) : '';
+    ? button('primary', 'resume', `Riprendi ${lowerFirst(session.instrument.name)}, ${session.retouch ? 'ritocco finale' : lowerFirst(session.slide.name)}`) : '';
   const stops = Object.entries(saved.limits).filter(([, l]) => Object.keys(l).length).map(([id, l]) => {
-    const list = slidesFor(4).filter((s) => s.id in l).map((s) => `${s.short.toLowerCase()} a ${l[s.id]} mm`).join(', ');
+    const { slides, title } = resolveInstrument(configFromId(id));
+    const list = slides.filter((s) => s.id in l).map((s) => `${s.short} a ${l[s.id]} mm`).join(', ');
     return `<button class="row" data-act="forget" data-id="${id}">
-      <span>Fine corsa ${INSTRUMENTS[id].name.toLowerCase()}: ${list}</span><b>Dimentica</b></button>`;
+      <span>${title}. Fine corsa: ${list}</span><b>Dimentica</b></button>`;
   }).join('');
-  const radios = (name, values, current) => values.map((v) => `<label>
-    <input type="radio" name="${name}" value="${v}" ${v === current ? 'checked' : ''}><span>${v}</span></label>`).join('');
-  const valveChoices = Object.values(INSTRUMENTS).map((i) => `<fieldset><legend>${i.valveLabel}</legend>
-    <div class="choices">${radios(`valves-${i.id}`, i.valveOptions, saved.valves[i.id])}</div></fieldset>`).join('');
-  layout('home', `<h1>Che strumento intoniamo?</h1><div class="picks">${choices}</div>`, `
-    ${resume}
-    <fieldset><legend>La di riferimento, in hertz</legend><div class="choices">${radios('a4', [440, 441, 442, 443], saved.a4)}</div></fieldset>
-    ${valveChoices}
-    ${last || stops ? `<div>${last}${stops}</div>` : ''}`);
+  layout('home', `${resume}<h1>Che strumento intoniamo?</h1><div class="picks">${choices}</div>`, `
+    ${last || stops ? `<div><h2>Le tue intonazioni</h2>${last}${stops}</div>`
+    : '<p>Suoni poche note e l’app ti dice di quanti millimetri estrarre ogni pompa.</p>'}`);
+}
+
+let setup = null; // la variante che si sta scegliendo
+
+/** Taglio, modello, lettura: solo le scelte che per quello strumento esistono davvero. */
+function showSetup() {
+  const options = optionsFor(setup);
+  setup = options.config;
+  const instrument = resolveInstrument(setup);
+  const group = (name, legend, items, current) => (items.length < 2 ? '' : `<fieldset><legend>${legend}</legend>
+    <div class="choices ${items.some((i) => i.label.length > 6) ? 'wide' : ''}">${items.map((i) => `<label>
+      <input type="radio" name="${name}" value="${i.id}" ${i.id === current ? 'checked' : ''}><span>${i.label}</span></label>`).join('')}</div></fieldset>`);
+  layout('setup', `${plainBar(instrument.name)}${instrumentDrawing(instrument)}<p class="say">${instrument.title}</p>`, `
+    <h1>Com’è il tuo strumento?</h1>
+    ${group('key', options.keyLabel, options.keys, setup.key)}
+    ${group('build', instrument.family === 'trombone' ? 'Modello' : `Quanti ${instrument.words}`, options.builds, setup.build)}
+    ${group('action', 'Meccanica', options.actions, setup.action)}
+    ${group('reading', 'Come leggi le note', options.readings, setup.reading)}
+    ${group('a4', 'La di riferimento, in hertz', [440, 441, 442, 443].map((v) => ({ id: v, label: String(v) })), saved.a4)}
+    <div class="actions">${button('primary', 'start', 'Continua')}</div>`);
 }
 
 let timer = null;
@@ -120,11 +131,11 @@ function showPrepare(problem = '') {
   clearInterval(timer);
   const started = session.step > 0 || session.moves > 0 || session.readings.length > 0;
   layout('prepare', `${plainBar(session.instrument.name)}
-    ${slideDrawing({ label: 'Pompa completamente chiusa' })}<p class="say" id="clock" role="timer">5:00</p>`, `
+    ${slideDrawing({ label: 'Pompa completamente chiusa', legs: session.slide.legs })}<p class="say" id="clock" role="timer">5:00</p>`, `
     <h1>${started ? 'Riprendiamo da dove eri' : 'Chiudi le pompe e scalda lo strumento'}</h1>
     <p>${started
     ? 'Lascia le pompe dove le hai messe. Se lo strumento si è raffreddato, scaldalo di nuovo con note lunghe.'
-    : 'Spingi tutte le pompe fino in fondo, anche quelle dei pistoni. Poi suona note lunghe nel registro medio: uno strumento freddo è calante e falserebbe le misure.'}</p>
+    : `${closeSlidesText(session.instrument)} Poi suona note lunghe nel registro medio: uno strumento freddo è calante e falserebbe le misure.`}</p>
     <p class="error" id="problem" role="alert">${problem}</p>
     <div class="actions">
       <button class="primary" data-act="warm">Avvia i 5 minuti</button>
@@ -156,16 +167,17 @@ function startWarmup(button) {
 
 function showMeasure() {
   const { note, notes, retouch, instrument } = session;
-  const label = noteLabel(note, notes);
+  const label = noteLabel(note, notes, instrument.reading);
   const at = session.positions[retouch ? note.slideId : session.slide.id] ?? 0;
+  const legs = retouch ? 2 : session.slide.legs;
   const count = `${session.isCheck ? 'Verifica, nota' : 'Nota'} ${session.noteIndex + 1} di ${notes.length}`;
   const take = session.isCheck ? '' : `, ${['prima', 'seconda', 'terza'][session.takes.length]} volta`;
   layout('measure', `${retouch ? plainBar('Ritocco finale') : stepsBar()}
-    ${slideDrawing({ from: at, to: at, span: Math.max(40, at), label: 'Avanzamento della nota' })}
+    ${slideDrawing({ from: at, to: at, span: Math.max(40, at), label: 'Avanzamento della nota', legs })}
     <p class="say" id="say" aria-live="polite">Suona ${label}</p>`, `
-    <div class="score">${staffDrawing(note.midi)}
-      <div><h1>${label}</h1>${valvesDrawing(note.press, session.valves, instrument.compensating)}<p>${pressText(note.press)}</p></div></div>
-    <p>${retouch && !note.slideId ? 'È una posizione alternativa: controlla bene i pistoni. ' : ''}Suona come fai di solito, senza correggere con le labbra.</p>
+    <div class="score">${staffDrawing(note.midi, instrument.reading)}
+      <div><h1>${label}</h1>${valvesDrawing(note.press, instrument)}<p>${pressText(instrument, note)}</p></div></div>
+    <p>${retouch && !note.slideId ? `È una posizione alternativa: controlla bene i ${instrument.words}. ` : ''}Suona come fai di solito, senza correggere con le labbra.</p>
     <div class="foot"><p>${count}${take}</p><button class="link" data-act="remeasure">${retouch ? 'Ricomincia la verifica' : 'Ricomincia questa pompa'}</button></div>`);
   if (simulated) addSimulator();
 }
@@ -175,14 +187,13 @@ let actual = {}; // millimetri a cui l'utente dice di aver messo le pompe
 function showAdvice() {
   pauseListening();
   const a = session.advice;
-  const { slide } = session;
-  const name = slide.name.toLowerCase();
+  const { slide, instrument } = session;
+  const name = lowerFirst(slide.name);
   const next = session.slides[session.step + 1];
-  const goOn = next ? `Passa alla ${next.name.toLowerCase()}`
+  const goOn = next ? `Passa alla ${lowerFirst(next.name)}`
     : session.needsRetouch ? 'Cerca posizioni alternative' : 'Vedi il riepilogo';
-  const later = next ? 'Quando avrai finito le altre pompe cercherò' : 'Ora cerco';
-  const plan = `${later} posizioni alternative e ritoccherò le altre pompe di conseguenza.`;
-  const notes = `Le note ${playedWith(slide.press)} sono in media ${pitchWord(a.error)}`;
+  const plan = blockedPlan(instrument, a.status, Boolean(next));
+  const notes = `Le note ${playedWith(instrument, slide)} sono in media ${pitchWord(a.error)}`;
   const move = a.to - a.from;
   let say;
   let title;
@@ -196,7 +207,7 @@ function showAdvice() {
     else if (a.to === 0) title = `Richiudi del tutto la ${name}`;
     else title = `${move > 0 ? 'Estrai ancora' : 'Fai rientrare'} di ${Math.abs(move)} mm la ${name}`;
     body = `<p>${notes}. ${a.to > 0 ? `Il tubo interno deve restare scoperto di ${a.to} mm${a.from > 0 ? ' in totale' : ''}.` : ''}
-      ${slide.id === 'main' ? 'È la pompa che non appartiene a nessun pistone.' : ''}</p>
+      ${slide.hint ?? ''}</p>
       ${a.capped ? `<p>Servirebbe di più, ma questa pompa si ferma a ${a.to} mm. Mettila lì e verifico quanto resta.</p>` : ''}
       ${a.long ? '<p class="warn">È un’estrazione insolitamente lunga. Se la pompa balla o sta per sfilarsi fermati e tocca “Non esce fin lì”.</p>' : ''}`;
     controls = stepper(slide.id, 'Pompa messa a', a.to) + button('primary', 'moved', 'Fatto, verifica')
@@ -210,7 +221,7 @@ function showAdvice() {
     say = 'Già chiusa';
     title = `La ${name} non può accorciarsi oltre`;
     if (slide.id === 'main') {
-      body = `<p>${notes}, ma la pompa è già tutta dentro. Di solito lo strumento è ancora freddo: suona qualche minuto e rimisura. Se non cambia, controlla il La di riferimento (ora ${session.a4} Hz).</p>`;
+      body = `<p>${notes}, ma la pompa è già tutta dentro. Di solito lo strumento è ancora freddo: suona qualche minuto e rimisura. Se non cambia, controlla il La di riferimento (ora ${session.a4} Hz).${instrument.coulisse ? ` ${plan}` : ''}</p>`;
       controls = button('primary', 'remeasure', 'Rimisura') + button('secondary', 'next', 'Continua comunque');
     } else {
       body = `<p>${notes}, ma la pompa è già tutta dentro. Lasciala chiusa. ${plan}</p>`;
@@ -229,9 +240,9 @@ function showAdvice() {
   }
 
   const readings = [...a.readings].sort((p, q) => p.midi - q.midi);
-  const table = readings.map((r) => `<div><dt>${noteLabel(r, readings)}</dt><dd>${signed(r.cents)} cent</dd></div>`).join('');
+  const table = readings.map((r) => `<div><dt>${noteLabel(r, readings, instrument.reading)}</dt><dd>${signed(r.cents)} cent</dd></div>`).join('');
   layout(`advice ${a.status}`, `${stepsBar()}
-    ${slideDrawing({ from: a.from, to: a.to, span: Math.max(30, a.to, a.from), ruler: true })}
+    ${slideDrawing({ from: a.from, to: a.to, span: Math.max(30, a.to, a.from), ruler: true, legs: slide.legs })}
     <p class="say" role="status">${say}</p>`,
   `<h1>${title}</h1>${body}
     <details><summary>Le note misurate</summary><dl>${table}</dl></details>
@@ -245,7 +256,7 @@ function showStopQuestion() {
   const start = Math.min(top, a.from || Math.round(a.to / 2));
   actual = { [slide.id]: start };
   layout('advice stop', `${stepsBar()}
-    ${slideDrawing({ from: start, to: start, span: Math.max(30, a.to) })}
+    ${slideDrawing({ from: start, to: start, span: Math.max(30, a.to), legs: slide.legs })}
     <p class="say" id="stop-mm">${start} mm</p>`, `
     <h1>Dove si ferma la pompa?</h1>
     <p>Estraila finché esce senza forzare e senza ballare, poi misura il tubo interno scoperto. Me ne ricorderò anche le prossime volte.</p>
@@ -274,15 +285,16 @@ function showRetouch() {
     title = 'Un’ultima correzione';
     intro = 'La verifica mostra che serve ancora uno spostamento. Poi riascolto le note interessate.';
   } else {
-    const blocked = slides.filter((s) => session.blocked[s.id]).map((s) => s.name.toLowerCase());
+    const blocked = slides.filter((s) => session.blocked[s.id]).map((s) => lowerFirst(s.name));
     title = moved.length ? 'Ritocca le altre pompe' : 'Usa posizioni alternative';
-    intro = `La ${blocked.join(' e la ')} non può correggere oltre. ${moved.length
+    intro = `La ${blocked.join(' e la ')} ${blocked.length > 1 ? 'non possono' : 'non può'} correggere oltre. ${moved.length
       ? 'Con questi spostamenti e qualche posizione alternativa lo strumento suona più intonato.'
       : 'Con qualche posizione alternativa lo strumento suona più intonato.'}`;
     const rows = after.map((n, i) => ({ ...n, old: before[i].normalError, gain: Math.abs(before[i].normalError) - Math.abs(n.pickError) }));
     const list = (heading, items) => (items.length ? `<h2>${heading}</h2><ul class="notes">${items.map((n) => noteRow(
-      instrument.fundamentalMidi + n.pitch,
-      n.pick ? insteadText(n.pick, n.normal) : fingerText(n.normal.press),
+      instrument,
+      n.midi,
+      n.pick ? insteadText(instrument, n.pick, n.normal) : fingerText(instrument, n.normal),
       `${moveCents(n.old, n.pickError)}, stimato`,
     )).join('')}</ul>` : '');
     changes = list('Cosa migliora', rows.filter((n) => n.gain >= 5).sort((p, q) => q.gain - p.gain))
@@ -297,11 +309,11 @@ function showRetouch() {
 }
 
 /** Le posizioni da usare dopo un ritocco, e le note da aiutare con le labbra. */
-function fingeringsSection(fingerings) {
+function fingeringsSection(instrument, fingerings) {
   const row = (n) => (n.pick
-    ? noteRow(n.midi, insteadText(n.pick, n.normal),
+    ? noteRow(instrument, n.midi, insteadText(instrument, n.pick, n.normal),
       `${moveCents(n.normalError, n.pickError)}, ${n.measured ? 'misurato' : 'stimato'}`)
-    : noteRow(n.midi, fingerText(n.normal.press),
+    : noteRow(instrument, n.midi, fingerText(instrument, n.normal),
       `${n.normalError > 0 ? 'abbassala' : 'alzala'} di circa ${Math.abs(Math.round(n.normalError))} cent`));
   const part = (title, items) => (items.length ? `<h2>${title}</h2><ul class="notes">${items.map(row).join('')}</ul>` : '');
   return part('Posizioni da usare', fingerings.filter((n) => n.pick))
@@ -310,22 +322,20 @@ function fingeringsSection(fingerings) {
 
 function showSummary(result, fresh) {
   stopListening();
-  const model = new Session(result);
+  const instrument = resolveInstrument(result.config);
   const widest = Math.max(30, ...Object.values(result.positions));
-  const rows = model.slides.map((s) => `<li><span>${s.short}</span>
-    ${slideDrawing({ to: result.positions[s.id], span: widest })}<b>${result.positions[s.id]} mm</b></li>`).join('');
-  const semitones = (press) => press.reduce((n, v) => n + VALVE_SEMITONES[v], 0);
+  const rows = instrument.slides.map((s) => `<li><span>${s.short}</span>
+    ${slideDrawing({ to: result.positions[s.id], span: widest, legs: s.legs })}<b>${result.positions[s.id]} mm</b></li>`).join('');
   const combos = result.combinations.filter((c) => c.cents > TOLERANCE).map((c) => {
-    const tip = c.instead
-      ? `Usa ${c.instead.join('+')}${c.insteadCents > TOLERANCE ? `, che cresce solo di ${Math.round(c.insteadCents)} cent` : ''}.`
-      : `Correggi con le labbra, oppure estrai il 1° di altri ${Math.round(pullForCents(model.length, semitones(c.press), c.cents))} mm mentre suoni.`;
-    return `<div><dt>${c.press.join('+')}</dt><dd>Cresce di circa ${Math.round(c.cents)} cent. ${tip}</dd></div>`;
+    const where = instrument.sides[c.side ?? 0].name;
+    return `<div><dt>${c.press.join('+')}${where ? `<small>${where}</small>` : ''}</dt>
+      <dd>Cresce di circa ${Math.round(c.cents)} cent. ${liveTip(instrument, result.a4, c, TOLERANCE)}</dd></div>`;
   }).join('');
-  layout('summary', `${plainBar(`${model.instrument.name}, La a ${result.a4} Hz`)}<ol class="rack">${rows}</ol>`, `
+  layout('summary', `${plainBar(`${instrument.title}. La a ${result.a4} Hz`)}<ol class="rack">${rows}</ol>`, `
     <h1>${fresh ? 'Strumento intonato' : 'Ultima intonazione'}</h1>
-    <p>Sono le estrazioni a partire dalle pompe chiuse. Se cambia la temperatura, ritocca solo la generale.</p>
-    ${result.fingerings ? fingeringsSection(result.fingerings) : combos ? `<h2>Combinazioni che restano crescenti</h2>
-      <p class="note">È un limite degli ottoni a pistoni, non delle tue pompe. Valori calcolati, non misurati.</p>
+    <p>Sono le estrazioni a partire dalle pompe chiuse. Se cambia la temperatura, ritocca solo ${instrument.leadpipe ? 'il cannello' : 'la generale'}.</p>
+    ${result.fingerings ? fingeringsSection(instrument, result.fingerings) : combos ? `<h2>Combinazioni che restano crescenti</h2>
+      <p class="note">È un limite di tutti gli ottoni a pistoni o cilindri, non delle tue pompe. Valori calcolati, non misurati.</p>
       <dl class="combos">${combos}</dl>` : ''}
     <div class="actions"><button class="primary" data-act="home">Torna all’inizio</button></div>`);
 }
@@ -336,7 +346,7 @@ function showSession() {
   else if (session.phase === 'retouch') showRetouch();
   else {
     const result = { ...session.summary(), date: Date.now() };
-    saved.last[result.instrumentId] = result;
+    saved.last[session.instrument.id] = result;
     session = null;
     showSummary(result, true);
   }
@@ -399,8 +409,10 @@ function listenForNote(afterTake = false) {
   const { note, notes } = session;
   showMeasure();
   const tracker = new NoteTracker({ midi: note.midi, a4: session.a4, needRelease: afterTake });
-  const label = noteLabel(note, notes);
-  const wanted = noteInfo(note.midi).name;
+  const { reading } = session.instrument;
+  const label = noteLabel(note, notes, reading);
+  const wanted = noteInfo(note.midi, reading).name;
+  listener.high = midiToHz(note.midi, session.a4) > HIGH_NOTE;
   const say = document.getElementById('say');
   const slide = app.querySelector('.slide');
   let quietSince = null;
@@ -425,7 +437,7 @@ function listenForNote(afterTake = false) {
     } else if (r.state === 'release') tell('Presa, stacca la nota');
     else if (r.state === 'unstable') tell('La nota si muove, tienila ferma');
     else if (r.state === 'wrong') {
-      const heard = noteInfo(r.midi).name;
+      const heard = noteInfo(r.midi, reading).name;
       tell(heard === wanted
         ? `Serve il ${heard} più ${r.midi > note.midi ? 'grave' : 'acuto'}`
         : `Sento ${heard}, serve ${label}`);
@@ -454,9 +466,9 @@ function addSimulator() {
 function simulate(wrong) {
   virtual ??= new VirtualInstrument(session.instrument, session.a4, { response: 0.85, stops });
   virtual.positions = session.positions;
-  const { press } = session.note;
+  const { press, side } = session.note;
   const partial = wrong ? (session.note.partial === 3 ? 4 : 3) : session.note.partial;
-  listener.player?.play(virtual.frequency(partial, press));
+  listener.player?.play(virtual.frequency(partial, press, side));
 }
 
 // --- Comandi ---
@@ -475,7 +487,12 @@ function proceed() {
 const actions = {
   home: showHome,
   pick({ id }) {
-    session = new Session({ instrumentId: id, valves: saved.valves[id], a4: saved.a4, limits: saved.limits[id] });
+    setup = setupFor(saved, id);
+    showSetup();
+  },
+  start() {
+    saved.setups[setup.family] = setup;
+    session = new Session({ config: setup, a4: saved.a4, limits: saved.limits[resolveInstrument(setup).id] });
     virtual = null;
     showPrepare();
   },
@@ -491,7 +508,7 @@ const actions = {
   more: ({ id }) => setActual(id, 1),
   forget({ id }) {
     delete saved.limits[id];
-    if (session?.instrumentId === id) session.limits = {};
+    if (session?.instrument.id === id) session.limits = {};
     save();
     showHome();
   },
@@ -536,14 +553,17 @@ app.addEventListener('input', ({ target }) => {
 });
 
 app.addEventListener('change', ({ target }) => {
-  const value = Number(target.value);
-  if (target.name === 'a4') saved.a4 = value;
-  else if (target.name.startsWith('valves-')) {
-    const id = target.name.slice('valves-'.length);
-    saved.valves[id] = value;
-    app.querySelector(`.pick[data-id=${id}] svg`).outerHTML = instrumentDrawing(id, value);
-  } else return;
-  save();
+  if (target.type !== 'radio') return;
+  if (target.name === 'a4') {
+    saved.a4 = Number(target.value);
+    save();
+    return;
+  }
+  setup = { ...setup, [target.name]: target.value };
+  const at = scrollY;
+  showSetup(); // le altre scelte possono cambiare
+  scrollTo(0, at);
+  app.querySelector(`input[name=${target.name}]:checked`)?.focus({ preventScroll: true });
 });
 
 showHome();

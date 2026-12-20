@@ -61,6 +61,12 @@ button { cursor: pointer; border: 0; background: none; touch-action: manipulatio
 .steps .past { border-color: var(--silver); }
 .steps .now { border-color: var(--brass); color: var(--white); font-weight: 600; }
 
+.steps-many { flex: 1; padding-top: 0.5rem; }
+.steps-many progress { appearance: none; display: block; width: 100%; max-width: 16rem; height: 4px; margin-top: 0.4rem; border: 0; background: rgb(255 255 255 / 0.28); }
+.steps-many progress::-webkit-progress-bar { background: transparent; }
+.steps-many progress::-webkit-progress-value { background: var(--brass); }
+.steps-many progress::-moz-progress-bar { background: var(--brass); }
+
 /* La pompa */
 .slide { display: block; width: calc(100% + 1.25rem); max-width: 44rem; margin: auto 0 auto -1.25rem; overflow: visible; }
 .slide-move { transform: translateX(var(--to)); }
@@ -96,11 +102,16 @@ button { cursor: pointer; border: 0; background: none; touch-action: manipulatio
 @keyframes appear { from { opacity: 0; } }
 
 /* Scelta dello strumento */
+.home .primary { background: var(--silver); color: var(--plush); max-width: 34rem; margin-bottom: 1.25rem; }
+.home .primary:hover { background: var(--white); }
 .home h1 { font-size: clamp(1.7rem, 6.5vw, 2.6rem); font-weight: 600; line-height: 1.1; }
-.picks { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; flex: 1; align-items: end; max-width: 44rem; width: 100%; margin: 1rem auto 0; }
-.pick { padding: 0.5rem 0.25rem; border-radius: 1rem; display: grid; justify-items: center; gap: 0.5rem; font-size: 1.35rem; font-weight: 600; min-width: 0; }
+.picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; flex: 1; align-content: center; max-width: 52rem; width: 100%; margin: 1rem auto 0; }
+.pick { padding: 0.6rem 0.25rem; border-radius: 1rem; display: grid; grid-template-rows: 1fr auto; place-items: center; gap: 0.4rem; font-size: 1.05rem; line-height: 1.15; font-weight: 600; min-width: 0; }
+.pick span { min-height: 2.3em; }
 .pick:hover { background: rgb(255 255 255 / 0.08); }
-.instrument { height: clamp(11rem, 34dvh, 24rem); max-width: 100%; filter: drop-shadow(0 10px 12px rgb(30 0 14 / 0.55)); }
+.instrument { height: 6rem; max-width: 100%; filter: drop-shadow(0 10px 12px rgb(30 0 14 / 0.55)); }
+.setup .instrument { flex: 1; height: 26dvh; min-height: 9rem; width: 100%; margin: 0.5rem auto; }
+.setup .say { font-size: clamp(1.3rem, 5vw, 2rem); }
 legend { padding: 0; margin-bottom: 0.4rem; }
 .choices { display: flex; gap: 0.5rem; }
 .choices label { flex: 1; max-width: 6rem; position: relative; }
@@ -108,6 +119,9 @@ legend { padding: 0; margin-bottom: 0.4rem; }
 .choices span { display: grid; place-items: center; min-height: 2.9rem; border: 2px solid var(--silver-edge); border-radius: 0.5rem; cursor: pointer; }
 .choices input:checked + span { background: var(--plush); border-color: var(--plush); color: var(--white); font-weight: 600; }
 .choices input:focus-visible + span { outline: 3px solid var(--brass); outline-offset: 2px; }
+.choices.wide { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); }
+.choices.wide label { max-width: none; }
+.choices.wide span { height: 100%; padding: 0.4rem 0.6rem; text-align: center; line-height: 1.2; }
 .row { display: flex; width: 100%; justify-content: space-between; gap: 1rem; text-align: left; padding: 0.8rem 0; border-top: 1px solid var(--silver-edge); }
 .row b { color: var(--plush); }
 
@@ -140,6 +154,7 @@ details dl > div { display: flex; justify-content: space-between; max-width: 16r
 .rack b { font-size: 1.7rem; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .combos > div { display: grid; grid-template-columns: 4rem 1fr; padding: 0.6rem 0; border-top: 1px solid var(--silver-edge); }
 .combos dt { font-weight: 600; }
+.combos small { display: block; font-weight: 400; color: var(--ink-soft); }
 
 /* Note e posizioni */
 .notes { list-style: none; margin: 0; padding: 0; }
@@ -158,13 +173,17 @@ input[type="range"] { width: 100%; height: 3rem; accent-color: var(--plush); }
 
 @media (min-width: 60rem) {
   #app { grid-template: 1fr / 1.25fr 1fr; }
-  .case { padding: 2rem 2.5rem; }
+  /* Resta ferma mentre a destra scorrono elenchi lunghi. */
+  .case { padding: 2rem 2.5rem; position: sticky; top: 0; height: 100dvh; overflow: hidden auto; }
   .desk { padding: 3rem 2.5rem; justify-content: center; }
   .desk > * { margin-inline: 0; }
   .desk .foot, .desk .actions { margin-top: 0.5rem; }
   .slide { width: calc(100% + 2.5rem); margin-left: -2.5rem; }
-  .instrument { height: clamp(16rem, 52dvh, 34rem); }
+  .picks { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1.5rem 0.75rem; }
+  .instrument { height: clamp(6rem, 22dvh, 13rem); }
+  .setup .instrument { height: clamp(14rem, 46dvh, 30rem); }
   .rack li { grid-template-columns: 6rem minmax(0, 15rem) auto; justify-content: start; gap: 1.5rem; }
+  .rack:has(li:nth-child(6)) li { grid-template-columns: 6rem 8rem auto; }
 }
 
 @media (max-width: 22.4rem) {

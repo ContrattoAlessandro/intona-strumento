@@ -1,3 +1,5 @@
+import { FAMILIES, defaultConfig, optionsFor, resolveInstrument } from '../www/js/instruments.js';
+
 /** Generatore casuale ripetibile. */
 export function seeded(seed) {
   return () => {
@@ -17,4 +19,21 @@ export function tone(hz, { rate = 48000, seconds = 0.17, amps = [1, 0.8, 0.6, 0.
     out[i] = 0.1 * v + noise * (2 * random() - 1);
   }
   return out;
+}
+
+/** Uno strumento del catalogo: variant('tuba', { key: 'fa', build: '6' }). */
+export const configOf = (family, choice = {}) => optionsFor({ ...defaultConfig(family), ...choice }).config;
+export const variant = (family, choice) => resolveInstrument(configOf(family, choice));
+
+/** Tutte le varianti del catalogo. */
+export function allConfigs() {
+  const list = [];
+  for (const family of Object.keys(FAMILIES)) {
+    for (const { id: key } of optionsFor({ family }).keys) {
+      for (const { id: build } of optionsFor({ family, key }).builds) {
+        for (const { id: action } of optionsFor({ family, key, build }).actions) list.push(optionsFor({ family, key, build, action }).config);
+      }
+    }
+  }
+  return list;
 }

@@ -1,18 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alternatives, buildModel, findRetouch, applyMoves, noteError, normalFingering, pressKey } from '../www/js/fingerings.js';
-import { INSTRUMENTS, noteInfo } from '../www/js/instruments.js';
+import {
+  alternatives, applyMoves, buildModel, chooseFingerings, combinationErrors, findRetouch, noteError, normalFingering, pressError, pressKey,
+} from '../www/js/fingerings.js';
+import { noteInfo, resolveInstrument } from '../www/js/instruments.js';
 import { Session } from '../www/js/session.js';
 import { VirtualInstrument } from '../www/js/simulator.js';
-import { centsBetween, midiToHz, openLength } from '../www/js/acoustics.js';
-import { seeded } from './helpers.mjs';
+import { centsBetween, midiToHz } from '../www/js/acoustics.js';
+import { configOf, seeded, variant } from './helpers.mjs';
 
 const label = (pitch) => { const n = noteInfo(34 + pitch); return n.name + n.octave; };
-const all = (pitch, valves) => alternatives(pitch, valves).map((a) => `${pressKey(a.press)}/${a.partial}`);
+const euphonium = (valves) => variant('euphonium', { build: valves === 4 ? '4c' : '3' });
+const normal = (pitch, valves) => normalFingering(euphonium(valves), 34 + pitch);
+const all = (pitch, valves) => alternatives(euphonium(valves), 34 + pitch).map((a) => `${pressKey(a.press)}/${a.partial}`);
 
 test('posizioni normali dell’euphonium a 4 pistoni, dal Mi2 al Fa4', () => {
   const chart = {};
-  for (let p = 6; p <= 31; p++) chart[label(p)] = pressKey(normalFingering(p, 4).press);
+  for (let p = 6; p <= 31; p++) chart[label(p)] = pressKey(normal(p, 4).press);
   assert.deepEqual(chart, {
     Mi2: '2+4', Fa2: '4', Solb2: '2+3', Sol2: '1+2', Lab2: '1', La2: '2', Sib2: '0',
     Si2: '2+4', Do3: '4', Reb3: '2+3', Re3: '1+2', Mib3: '1', Mi3: '2', Fa3: '0',
@@ -22,9 +26,9 @@ test('posizioni normali dell’euphonium a 4 pistoni, dal Mi2 al Fa4', () => {
 });
 
 test('con 3 pistoni: 1+3 e 1+2+3 al posto del quarto', () => {
-  assert.equal(pressKey(normalFingering(7, 3).press), '1+3');
-  assert.equal(pressKey(normalFingering(13, 3).press), '1+2+3');
-  for (let p = 6; p <= 31; p++) assert.ok(alternatives(p, 3).every((a) => !a.press.includes(4)));
+  assert.equal(pressKey(normal(7, 3).press), '1+3');
+  assert.equal(pressKey(normal(13, 3).press), '1+2+3');
+  for (let p = 6; p <= 31; p++) assert.ok(alternatives(euphonium(3), 34 + p).every((a) => !a.press.includes(4)));
 });
 
 test('alternative conosciute', () => {
@@ -35,40 +39,101 @@ test('alternative conosciute', () => {
   assert.ok(all(19, 4).includes('4/4'), 'Fa: 4 al posto di vuoto');
 });
 
-const base = (id, valves, extra = {}) => buildModel({
-  length: openLength(INSTRUMENTS[id].fundamentalMidi, 442), valves, compensating: INSTRUMENTS[id].compensating,
-  openError: 0, errors: { v1: 0, v2: 0, v3: 0, v4: 0 }, tendency: { 2: 0, 3: 0, 4: 0 }, response: {}, ...extra,
-});
+const base = (instrument, errors = {}) => buildModel(instrument, { a4: 442, errors });
+const tuba = variant('tuba', { build: '4' });
 
 test('il sistema compensato corregge 2+4', () => {
   const note = { partial: 3, press: [2, 4] };
-  assert.ok(Math.abs(noteError(base('euphonium', 4), note)) < 1);
-  assert.ok(noteError(base('tuba', 4), note) > 20);
+  assert.ok(Math.abs(noteError(base(euphonium(4)), note)) < 1);
+  assert.ok(noteError(base(tuba), note) > 20);
+});
+
+test('tre pistoni compensati: 1+3 e 1+2+3 quasi perfetti', () => {
+  const errors = (build) => combinationErrors(variant('baritono', { build }), base(variant('baritono', { build }))).map((c) => c.cents);
+  assert.ok(errors('3')[2] > 35);
+  assert.ok(errors('3c').slice(1).every((c) => Math.abs(c) < 12), errors('3c').join());
+});
+
+test('combinazioni con pistoni singoli perfetti', () => {
+  const near = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `${a} invece di ${b}`);
+  const [a, b, c] = combinationErrors(tuba, base(tuba));
+  near(a.cents, 10.5, 1); near(b.cents, 15.4, 1.5); near(c.cents, 39, 2);
+  near(b.insteadCents, 0, 1e-6);
+  near(c.insteadCents, 24, 2);
+  const three = variant('tuba', { build: '3' });
+  assert.ok(combinationErrors(three, base(three)).every((x) => !x.instead));
+});
+
+test('5° e 6° cilindro: giusti insieme al 4°, lunghi da soli', () => {
+  const fa = variant('tuba', { key: 'fa', build: '6' });
+  const model = base(fa);
+  assert.ok(Math.abs(pressError(model, [4, 5])) < 1e-6);
+  assert.ok(Math.abs(pressError(model, [4, 6])) < 1e-6);
+  assert.ok(Math.abs(pressError(model, [5]) + 62) < 2);
+  assert.ok(Math.abs(pressError(model, [6]) + 32) < 2);
+});
+
+const chart = (instrument, low, high) => {
+  const out = [];
+  for (let midi = low; midi <= high; midi++) {
+    const n = normalFingering(instrument, midi);
+    out.push(`${instrument.sides.length > 1 ? (n.side ? 'F' : 'B') : ''}${n.press.join('')}` || '0');
+  }
+  return out.join(' ');
+};
+
+test('posizioni della tromba, dal Fa# grave scritto al Do sopra il rigo', () => {
+  assert.equal(chart(variant('tromba'), 52, 82),
+    '123 13 23 12 1 2 0 123 13 23 12 1 2 0 23 12 1 2 0 12 1 2 0 1 2 0 23 12 1 2 0');
+});
+
+test('posizioni del corno, dal Do scritto al Sol sopra il rigo', () => {
+  // Do4 Do# Re Mib Mi Fa Fa# Sol Lab La Sib Si Do5 Do# Re Mib Mi Fa Fa# Sol
+  assert.equal(chart(variant('corno', { key: 'fa' }), 53, 72), '0 12 1 2 0 1 2 0 23 12 1 2 0 2 0 2 0 1 2 0');
+  assert.equal(chart(variant('corno', { key: 'doppio' }), 53, 72), 'F F12 F1 F2 F F1 F2 F B23 B12 B1 B2 B B23 B12 B1 B2 B B2 B');
+});
+
+test('corno doppio: fra le alternative c’è il cambio di lato', () => {
+  const corno = variant('corno', { key: 'doppio' });
+  const list = alternatives(corno, 60).map((a) => `${a.side}/${pressKey(a.press)}/${a.partial}`);
+  assert.ok(list.includes('0/1/5'), 'Sol scritto: lato Sib con il 1°');
+  const { pick } = chooseFingerings(corno, buildModel(corno, { a4: 442, openErrors: [0, -25] })).find((n) => n.midi === 60);
+  assert.equal(pick.side, 0);
 });
 
 test('il ritocco rispetta i fine corsa e non muove mai la generale', () => {
-  const model = base('euphonium', 4, { errors: { v1: 20, v2: 0, v3: 0, v4: 0 } });
+  const instrument = euphonium(4);
   const positions = { main: 10, v1: 8, v2: 10, v3: 20, v4: 20 };
   const limits = { v1: 8, v3: 22 };
-  const { range, longPull } = INSTRUMENTS.euphonium;
-  const { moves } = findRetouch(model, { positions, limits, longPull, range });
+  const { moves } = findRetouch(instrument, base(instrument, { v1: 20 }), { positions, limits });
   assert.ok(!('main' in moves));
   assert.ok((moves.v1 ?? 0) <= 8 && (moves.v3 ?? 0) <= 22);
   for (const [id, mm] of Object.entries(moves)) assert.ok(mm >= 0 && Math.abs(mm - positions[id]) >= 3);
 });
 
+test('il ritocco più lungo da calcolare resta sotto il secondo', () => {
+  for (const instrument of [variant('tuba', { key: 'fa', build: '6' }), variant('tuba', { build: '5' }), variant('corno', { key: 'doppio' })]) {
+    const ids = instrument.slides.map((s) => s.id);
+    const positions = Object.fromEntries(ids.map((id) => [id, 10]));
+    const start = performance.now();
+    findRetouch(instrument, base(instrument, Object.fromEntries(ids.map((id, i) => [id, [22, -12, 15][i % 3]]))), { positions, limits: { v1: 10 } });
+    const ms = performance.now() - start;
+    assert.ok(ms < 1000, `${instrument.title}: ${ms.toFixed(0)} ms`);
+  }
+});
+
 test('applyMoves allunga solo i tubi delle pompe mosse', () => {
-  const m = base('tuba', 4);
+  const m = base(tuba);
   const n = applyMoves(m, { v3: 10 });
-  assert.equal(n.loops[3] - m.loops[3], 20);
-  assert.equal(n.loops[1], m.loops[1]);
+  assert.ok(Math.abs(n.sides[0].loops[3] - m.sides[0].loops[3] - 20) < 1e-9);
+  assert.equal(n.sides[0].loops[1], m.sides[0].loops[1]);
 });
 
 // --- Percorso completo con una pompa a fine corsa ---
 
 function play(config, virtual, { decline = false } = {}) {
   let s = new Session(config);
-  const v = new VirtualInstrument(INSTRUMENTS[config.instrumentId], config.a4, virtual);
+  const v = new VirtualInstrument(resolveInstrument(config.config), config.a4, virtual);
   const stops = virtual.stops ?? {};
   const log = { statuses: {}, retouches: 0, before: null, played: 0 };
   let guard = 0;
@@ -76,8 +141,8 @@ function play(config, virtual, { decline = false } = {}) {
     assert.ok(++guard < 500, 'il percorso non finisce');
     if (guard % 7 === 0) s = Session.restore(JSON.parse(JSON.stringify(s))); // interruzione e ripresa
     if (s.phase === 'measure') {
-      const { partial, press, midi } = s.note;
-      s.addTake(centsBetween(v.frequency(partial, press), midiToHz(midi, s.a4)));
+      const { side, partial, press, midi } = s.note;
+      s.addTake(centsBetween(v.frequency(partial, press, side), midiToHz(midi, s.a4)));
       if (s.retouch) log.played++;
     } else if (s.phase === 'advice') {
       const a = s.advice;
@@ -101,26 +166,33 @@ function play(config, virtual, { decline = false } = {}) {
 /** Errori veri, sullo strumento virtuale, di tutte le note con le posizioni date. */
 function trueErrors(s, v, positions, fingerings = []) {
   v.positions = positions;
-  const { fundamentalMidi: f, range: [low, high] } = INSTRUMENTS[s.instrumentId];
+  const [low, high] = s.instrument.range;
   const out = [];
-  for (let p = low; p <= high; p++) {
-    const use = fingerings.find((x) => x.midi === f + p)?.pick ?? normalFingering(p, s.valves);
-    out.push(centsBetween(v.frequency(use.partial, use.press), midiToHz(f + p, s.a4)));
+  for (let midi = low; midi <= high; midi++) {
+    const use = fingerings.find((x) => x.midi === midi)?.pick ?? normalFingering(s.instrument, midi);
+    out.push(centsBetween(v.frequency(use.partial, use.press, use.side), midiToHz(midi, s.a4)));
   }
   return out;
 }
 const rms = (list) => Math.sqrt(list.reduce((a, b) => a + b * b, 0) / list.length);
 
 const setups = [
-  { instrumentId: 'euphonium', valves: 4, a4: 442 },
-  { instrumentId: 'tuba', valves: 4, a4: 442 },
-  { instrumentId: 'tuba', valves: 3, a4: 440 },
-  { instrumentId: 'euphonium', valves: 3, a4: 442 },
+  { config: configOf('euphonium', { build: '4c' }), a4: 442 },
+  { config: configOf('tuba', { build: '4' }), a4: 442 },
+  { config: configOf('tuba', { build: '3' }), a4: 440 },
+  { config: configOf('euphonium', { build: '3' }), a4: 442 },
 ];
 
-for (const config of setups) {
-  const name = `${config.instrumentId} a ${config.valves} pistoni`;
-  for (const id of ['main', 'v1', 'v2', 'v3', 'v4'].slice(0, config.valves + 1)) {
+const others = [
+  ['tromba'], ['flicorno', { build: '4' }], ['contralto'], ['corno', { key: 'fa' }], ['corno', { key: 'doppio' }],
+  ['baritono', { build: '3c' }], ['tuba', { key: 'fa', build: '6' }],
+].map(([family, choice]) => ({ config: configOf(family, choice), a4: 442 }));
+
+for (const config of [...setups, ...others]) {
+  const instrument = resolveInstrument(config.config);
+  const name = instrument.title;
+  // Il 5° e il 6° non entrano nelle posizioni normali: bloccarli non cambia nulla.
+  for (const id of instrument.slides.map((s) => s.id).filter((x) => !['v5', 'v6'].includes(x))) {
     test(`${name}, ${id} a fine corsa: il ritocco migliora e non peggiora mai`, () => {
       let gain = 0;
       let count = 0;
@@ -128,8 +200,9 @@ for (const config of setups) {
       for (let seed = 1; seed <= 25; seed++) {
         const random = seeded(seed * 31);
         const sharp = { main: 10 + 15 * random(), v2: 5 + 12 * random(), v1: 5 + 15 * random(), v3: 5 + 15 * random(), v4: 5 + 15 * random() };
+        if (!setups.includes(config)) Object.assign(sharp, { fa: 25 + 10 * random(), f1: 5 + 15 * random(), f2: 5 + 12 * random(), f3: 5 + 15 * random() });
         sharp[id] += 15;
-        const size = config.instrumentId === 'tuba' ? 2 : 1;
+        const size = (2 ** ((34 - instrument.fundamentalMidi) / 12)) * (3 - instrument.slides.find((x) => x.id === id).legs);
         const stops = { [id]: Math.round((3 + 5 * random()) * size) };
         const { s, v, log, result } = play(config, { sharp, stops, jitter: 2, response: 0.8 + 0.4 * random(), random });
         if (!log.before) continue;
@@ -140,9 +213,10 @@ for (const config of setups) {
         worst = Math.max(worst, after - before);
         assert.ok(log.retouches <= 2);
       }
-      assert.ok(count >= 12, `solo ${count} casi bloccati`);
+      // Sul corno molte note non usano la pompa bloccata, e spesso non c’è nulla da ritoccare.
+      assert.ok(count >= (setups.includes(config) ? 12 : 6), `solo ${count} casi bloccati`);
       assert.ok(worst <= 0.5, `peggiora di ${worst.toFixed(1)} cent`);
-      assert.ok(gain / count > 0.5, `guadagno medio ${(gain / count).toFixed(2)}`);
+      assert.ok(gain / count > (setups.includes(config) ? 0.5 : 0.2), `guadagno medio ${(gain / count).toFixed(2)}`);
     });
   }
 }
@@ -195,7 +269,7 @@ test('nessuna pompa bloccata, o solo generale calante: nessun ritocco', () => {
 
 test('l’ultima correzione è una sola e non supera mai l’estrazione sicura', () => {
   const s = new Session(setups[1]);
-  const v = new VirtualInstrument(INSTRUMENTS.tuba, 442, { sharp: { main: 24, v1: 22 }, stops: { v1: 16 }, response: 0.85, jitter: 0 });
+  const v = new VirtualInstrument(s.instrument, 442, { sharp: { main: 24, v1: 22 }, stops: { v1: 16 }, response: 0.85, jitter: 0 });
   let fixes = 0;
   for (let i = 0; i < 300 && s.phase !== 'done'; i++) {
     if (s.phase === 'measure') {
@@ -205,7 +279,7 @@ test('l’ultima correzione è una sola e non supera mai l’estrazione sicura',
     } else if (s.phase === 'retouch') {
       if (s.retouch.stage === 'fix') {
         fixes++;
-        for (const [id, mm] of Object.entries(s.retouch.moves)) assert.ok(mm <= INSTRUMENTS.tuba.longPull[id], `${id} a ${mm} mm`);
+        for (const [id, mm] of Object.entries(s.retouch.moves)) assert.ok(mm <= s.slides.find((x) => x.id === id).longPull, `${id} a ${mm} mm`);
       }
       s.acceptRetouch();
     } else if (s.advice.status !== 'move') s.nextSlide();

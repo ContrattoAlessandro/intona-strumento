@@ -3,8 +3,9 @@
 // anche quando il microfono quasi non sente la fondamentale.
 
 const MIN_HZ = 25;
-const MAX_HZ = 500;
+const MAX_HZ = 1600;
 const TARGET_RATE = 12000;
+const HIGH_RATE = 24000; // le note acute hanno periodi di pochi campioni: ne servono di più
 
 const filters = new Map();
 
@@ -47,16 +48,17 @@ function vertex(y, i) {
 
 /**
  * @param {Float32Array} input circa 170 ms di suono
+ * @param {boolean} high si aspetta una nota acuta
  * @returns {{hz:number|null, clarity:number, rms:number}}
  */
-export function detectPitch(input, sampleRate) {
+export function detectPitch(input, sampleRate, high = false) {
   let power = 0;
   for (let i = 0; i < input.length; i++) power += input[i] * input[i];
   const rms = Math.sqrt(power / input.length);
   const none = { hz: null, clarity: 0, rms };
   if (rms < 1e-5) return none;
 
-  const factor = Math.max(1, Math.round(sampleRate / TARGET_RATE));
+  const factor = Math.max(1, Math.round(sampleRate / (high ? HIGH_RATE : TARGET_RATE)));
   const rate = sampleRate / factor;
   const x = decimate(input, factor);
   let mean = 0;

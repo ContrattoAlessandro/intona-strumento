@@ -20,6 +20,7 @@ async function running(context) {
 export class Listener {
   constructor({ simulated = false } = {}) {
     this.simulated = simulated;
+    this.high = false; // la nota attesa è acuta
     this.onFrame = null;
     this.onLost = null;
   }
@@ -70,7 +71,7 @@ export class Listener {
         ring.set(samples, keep);
         filled = Math.min(ring.length, filled + samples.length);
         if (filled < ring.length) return;
-        this.onFrame({ ...detectPitch(ring, context.sampleRate), time });
+        this.onFrame({ ...detectPitch(ring, context.sampleRate, this.high), time });
       };
       await running(context);
     } catch (error) {

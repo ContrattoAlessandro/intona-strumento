@@ -1,7 +1,11 @@
 # Intona
 
-Web-app per intonare euphonium e tuba in Sib. Si parte con le pompe chiuse, si suonano poche note guidate e l'app dice
+Web-app per intonare gli ottoni da banda e orchestra. Si parte con le pompe chiuse, si suonano poche note guidate e l'app dice
 di quanti millimetri estrarre ogni pompa. Se una pompa è a fine corsa, propone posizioni alternative e ritocca le altre.
+
+Strumenti: tromba (anche piccola), cornetta, flicorno soprano e contralto, corno semplice e doppio, trombone, baritono,
+euphonium, tuba, sousafono. Per ognuno si scelgono taglio, modello e lettura (note scritte o suoni reali).
+Le varianti sono in `www/js/instruments.js`. Le estrazioni oltre le quali l'app avvisa sono stime, non dati dei costruttori.
 
 Il suono viene analizzato sul dispositivo: nulla viene registrato o inviato.
 

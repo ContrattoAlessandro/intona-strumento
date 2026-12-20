@@ -2,7 +2,9 @@
 // Ragiona in lunghezze di tubo, come uno strumento vero, e ignora le formule di session.js.
 import { SOUND_SPEED, midiToHz } from './acoustics.js';
 
-const PARTIALS = { 2: 0, 3: 4, 4: -1, 5: 2, 6: 6, 8: -3 }; // cent di scostamento proprio di ogni armonico
+const SHARP = { main: 24, fa: 36, v2: 12, v1: 15, v3: 14, v4: 18, v5: 12, v6: 12, f2: 12, f1: 15, f3: 14 };
+
+const PARTIALS = { 2: 0, 3: 4, 4: -1, 5: 2, 6: 6, 8: -3, 9: 4, 10: -6, 12: 6 }; // cent di scostamento proprio di ogni armonico
 
 export class VirtualInstrument {
   /**
@@ -15,24 +17,39 @@ export class VirtualInstrument {
     this.response = response;
     this.jitter = jitter;
     this.stops = stops;
-    this.compensating = instrument.compensating;
     this.random = random;
     this.positions = {};
-    this.ideal = SOUND_SPEED / (2 * midiToHz(instrument.fundamentalMidi, a4));
-    const s = { main: 24, v2: 12, v1: 15, v3: 14, v4: 18, ...sharp };
-    this.open = this.ideal * 2 ** (-s.main / 1200);
-    const loop = (n, err) => this.ideal * (2 ** ((n * 100 - err) / 1200) - 1);
-    this.loops = { 1: loop(2, s.v1), 2: loop(1, s.v2), 3: loop(3, s.v3), 4: loop(5, s.v4) };
+    this.master = instrument.master;
+    this.slides = instrument.slides;
+    const s = { ...SHARP, ...sharp };
+    // Ogni lato: tubo a vuoto e tubi dei pistoni, più corti del giusto di quanto dice "sharp".
+    this.sides = instrument.sides.map(({ fundamental }, side) => {
+      const ideal = SOUND_SPEED / (2 * midiToHz(fundamental, a4));
+      const own = instrument.slides.filter((x) => x.side === side);
+      const loops = {};
+      for (const { id, valve, n, press } of own) {
+        if (valve === null) continue;
+        // Il 3° da solo fa 3 semitoni; gli altri completano la combinazione con cui si accordano.
+        const rest = valve !== 3 && press.length > 1 ? 2 ** (instrument.drops[press[0]] / 12) - 1 : 0;
+        const semitones = valve === 3 ? 3 : 12 * Math.log2(2 ** (n / 12) - rest);
+        loops[valve] = ideal * (2 ** ((semitones * 100 - s[id]) / 1200) - 1);
+      }
+      return { open: ideal * 2 ** (-s[own[0].id] / 1200), loops };
+    });
   }
 
-  frequency(partial, press) {
-    const pull = (id) => 2 * Math.min(this.positions[id] ?? 0, this.stops[id] ?? Infinity) * this.response;
-    const open = this.open + pull('main');
-    const loop = (v) => this.loops[v] + pull(`v${v}`);
+  frequency(partial, press, side = 0) {
+    const pull = ({ id, legs }) => legs * Math.min(this.positions[id] ?? 0, this.stops[id] ?? Infinity) * this.response;
+    let open = this.sides[side].open;
+    const loops = { ...this.sides[side].loops };
+    for (const slide of this.slides) {
+      if (slide.valve === null && slide.side <= side) open += pull(slide); // la generale vale per tutti i lati
+      if (slide.valve !== null && slide.side === side) loops[slide.valve] += pull(slide);
+    }
     let length = open;
-    for (const v of press) length += loop(v);
-    if (this.compensating && press.includes(4)) {
-      for (const v of press) if (v !== 4) length += (loop(v) * loop(4)) / open;
+    for (const v of press) length += loops[v];
+    if (this.master && press.includes(this.master)) {
+      for (const v of press) if (v !== this.master) length += (loops[v] * loops[this.master]) / open;
     }
     const wobble = (this.random() + this.random() - 1) * this.jitter;
     return ((partial * SOUND_SPEED) / (2 * length)) * 2 ** ((PARTIALS[partial] + wobble) / 1200);

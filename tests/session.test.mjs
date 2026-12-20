@@ -1,20 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Session } from '../www/js/session.js';
-import { INSTRUMENTS } from '../www/js/instruments.js';
+import { resolveInstrument } from '../www/js/instruments.js';
 import { VirtualInstrument } from '../www/js/simulator.js';
 import { centsBetween, midiToHz } from '../www/js/acoustics.js';
-import { seeded } from './helpers.mjs';
+import { allConfigs, configOf, seeded } from './helpers.mjs';
 
 function play(config, virtual) {
   const s = new Session(config);
-  const v = new VirtualInstrument(INSTRUMENTS[config.instrumentId], config.a4, virtual);
+  const v = new VirtualInstrument(resolveInstrument(config.config), config.a4, virtual);
   const log = [];
   let guard = 0;
   while (s.phase !== 'done') {
     assert.ok(++guard < 500, 'il percorso non finisce');
     if (s.phase === 'measure') {
-      const hz = v.frequency(s.note.partial, s.slide.press);
+      const hz = v.frequency(s.note.partial, s.slide.press, s.note.side);
       s.addTake(centsBetween(hz, midiToHz(s.note.midi, s.a4)));
     } else {
       log.push({ ...s.advice, moves: s.moves });
@@ -30,20 +30,21 @@ function play(config, virtual) {
 
 /** Errore vero, misurato senza variabilità e togliendo lo scostamento dell'armonico. */
 function trueError(s, v, slide) {
-  const midi = INSTRUMENTS[s.instrumentId].fundamentalMidi + 24 - slide.n;
-  return centsBetween(v.frequency(4, slide.press), midiToHz(midi, s.a4)) + 1;
+  const midi = s.instrument.sides[slide.side].fundamental + 24 - slide.n;
+  return centsBetween(v.frequency(4, slide.press, slide.side), midiToHz(midi, s.a4)) + 1;
 }
 
 const setups = [
-  { instrumentId: 'euphonium', valves: 4, a4: 442 },
-  { instrumentId: 'tuba', valves: 4, a4: 442 },
-  { instrumentId: 'tuba', valves: 3, a4: 440 },
-  { instrumentId: 'euphonium', valves: 3, a4: 442 },
+  { config: configOf('euphonium', { build: '4c' }), a4: 442 },
+  { config: configOf('tuba', { build: '4' }), a4: 442 },
+  { config: configOf('tuba', { build: '3' }), a4: 440 },
+  { config: configOf('euphonium', { build: '3' }), a4: 442 },
 ];
 
+const s0 = ({ config }) => resolveInstrument(config).title;
 for (const config of setups) {
   for (const response of [0.75, 1, 1.3]) {
-    test(`${config.instrumentId} a ${config.valves} pistoni, risposta ${response}: tutto entro tolleranza`, () => {
+    test(`${s0(config)}, risposta ${response}: tutto entro tolleranza`, () => {
       for (let seed = 1; seed <= 60; seed++) {
         const r = seeded(seed);
         const sharp = { main: 8 + 25 * r(), v2: 2 + 18 * r(), v1: 2 + 22 * r(), v3: 2 + 22 * r(), v4: 2 + 25 * r() };
@@ -97,4 +98,51 @@ test('una sessione salvata riprende dallo stesso punto', () => {
   assert.deepEqual(copy.advice, s.advice);
   copy.confirmMove(30);
   assert.equal(copy.positions.main, 30);
+});
+
+const random = (r) => ({ main: 8 + 25 * r(), fa: 28 + 12 * r(), ...Object.fromEntries(['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'f1', 'f2', 'f3'].map((id) => [id, 4 + 14 * r()])) });
+
+for (const config of allConfigs()) {
+  test(`${resolveInstrument(config).title}: percorso completo entro tolleranza`, () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const r = seeded(seed * 7);
+      const { s, v } = play({ config, a4: 442 }, { sharp: random(r), response: 0.8 + 0.4 * r(), jitter: 2, random: r });
+      for (const slide of s.slides) {
+        if (s.positions[slide.id] === 0 && s.residuals[slide.id] < 0) continue;
+        const e = trueError(s, v, slide);
+        // Sugli strumenti più corti un millimetro vale già 2 o 3 cent.
+        assert.ok(Math.abs(e) <= 9, `seme ${seed} ${slide.id}: ${e.toFixed(1)} cent`);
+      }
+    }
+  });
+}
+
+test('il cannello è un tubo solo: va estratto il doppio di una pompa a due bracci', () => {
+  const to = (family) => {
+    const s = new Session({ config: configOf(family), a4: 442 });
+    for (let i = 0; i < 6; i++) s.addTake(15);
+    return s.advice.to;
+  };
+  assert.ok(Math.abs(to('flicorno') - 2 * to('tromba')) <= 1);
+});
+
+test('corno doppio: ordine delle pompe, e il lato Fa segue il lato Sib', () => {
+  const config = configOf('corno', { key: 'doppio' });
+  const { s, log } = play({ config, a4: 442 }, { sharp: { main: -15, fa: 5 }, jitter: 0 });
+  assert.deepEqual(s.slides.map((x) => x.short), ['Generale', 'Fa', 'Sib 2°', 'Sib 1°', 'Sib 3°', 'Fa 2°', 'Fa 1°', 'Fa 3°']);
+  assert.equal(log[0].status, 'flat');
+  assert.ok(Math.abs(s.openResidual[1] - s.openResidual[0]) <= 6, 'i due lati restano accordati fra loro');
+});
+
+test('trombone: pompa bloccata, nessun ritocco e nessuna diteggiatura', () => {
+  const s = new Session({ config: configOf('trombone', { key: 'basso' }), a4: 442, limits: { main: 4 } });
+  for (let i = 0; s.phase !== 'done' && i < 200; i++) {
+    if (s.phase === 'measure') s.addTake(20);
+    else if (s.advice.status === 'move') s.confirmMove();
+    else s.nextSlide();
+  }
+  assert.equal(s.phase, 'done');
+  assert.equal(s.blocked.main, 'stuck');
+  assert.equal(s.retouch, null);
+  assert.deepEqual(s.summary().combinations, []);
 });

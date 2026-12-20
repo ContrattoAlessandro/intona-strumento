@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Intona euphonium e tuba: suona poche note e scopri di quanto estrarre ogni pompa.",
+  "description": "Intona tromba, corno, trombone, euphonium, tuba e gli altri ottoni: suona poche note e scopri di quanto estrarre ogni pompa.",
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test \"tests/*.test.mjs\""
