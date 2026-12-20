@@ -1,0 +1,17 @@
+{
+  "name": "Intona",
+  "short_name": "Intona",
+  "description": "Intona euphonium e tuba: suona poche note e scopri di quanti millimetri estrarre ogni pompa.",
+  "lang": "it",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#5b1031",
+  "theme_color": "#5b1031",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
