@@ -42,7 +42,7 @@ const signed = (c) => {
   return n === 0 ? '0' : `${n > 0 ? '+' : '−'}${Math.abs(n)}`;
 };
 const exact = (c) => Math.round(c) === 0;
-const pitchWord = (c) => (exact(c) ? 'perfettamente intonate'
+const pitchWord = (c) => (exact(c) ? 'entro 1 cent dal riferimento'
   : `${c > 0 ? 'crescenti' : 'calanti'} di ${Math.abs(Math.round(c))} cent`);
 const moveCents = (from, to) => `da ${signed(from)} a ${signed(to)} cent`;
 const button = (kind, act, text) => `<button class="${kind}" data-act="${act}">${text}</button>`;
@@ -69,7 +69,7 @@ const plainBar = (text) => `<header class="bar"><span class="who">${text}</span>
 
 function stepsBar() {
   const { slides, step } = session;
-  if (slides.length > 6) {
+  if (slides.length > 5 || window.innerWidth < 460) {
     return `<header class="bar"><div class="steps-many"><p>Pompa ${step + 1} di ${slides.length}: <b>${slides[step].short}</b></p>
       <progress max="${slides.length}" value="${step}" aria-hidden="true"></progress></div>
       <button class="quiet" data-act="home">Esci</button></header>`;
@@ -100,9 +100,9 @@ function showHome() {
     return `<button class="row" data-act="forget" data-id="${id}">
       <span>${title}. Fine corsa: ${list}</span><b>Dimentica</b></button>`;
   }).join('');
-  layout('home', `${resume}<h1>Che strumento intoniamo?</h1><div class="picks">${choices}</div>`, `
+  layout('home', `<p class="brand">Intona</p>${resume}<h1>Scegli il tuo strumento</h1><div class="picks">${choices}</div>`, `
     ${last || stops ? `<div><h2>Le tue intonazioni</h2>${last}${stops}</div>`
-    : '<p>Suoni poche note e l’app ti dice di quanti millimetri estrarre ogni pompa.</p>'}`);
+    : '<div class="guide"><p class="eyebrow">Guida rapida</p><h2>Come funziona</h2><ol><li><b>Prepara lo strumento</b>Controlla il modello e scaldalo con note lunghe.</li><li><b>Suona le note indicate</b>Segui il pentagramma e le posizioni sullo schermo.</li><li><b>Regola e verifica</b>Muovi una pompa per volta, poi ripeti le note.</li></ol><p class="note">Ti servono il microfono e un righello in millimetri. L’audio resta sul dispositivo.</p></div>'}`);
 }
 
 let setup = null; // la variante che si sta scegliendo
@@ -117,31 +117,36 @@ function showSetup() {
       <input type="radio" name="${name}" value="${i.id}" ${i.id === current ? 'checked' : ''}><span>${i.label}</span></label>`).join('')}</div></fieldset>`);
   layout('setup', `${plainBar(instrument.name)}${instrumentDrawing(instrument)}<p class="say">${instrument.title}</p>`, `
     <h1>Com’è il tuo strumento?</h1>
+    ${options.readings.length > 1 ? '<p class="note">Scegli la lettura del tuo spartito. Cambiano le note sullo schermo, non il suono atteso.</p>' : ''}
     ${group('key', options.keyLabel, options.keys, setup.key)}
     ${group('build', instrument.family === 'trombone' ? 'Modello' : `Quanti ${instrument.words}`, options.builds, setup.build)}
     ${group('action', 'Meccanica', options.actions, setup.action)}
     ${group('reading', 'Come leggi le note', options.readings, setup.reading)}
-    ${group('a4', 'La di riferimento, in hertz', [440, 441, 442, 443].map((v) => ({ id: v, label: String(v) })), saved.a4)}
-    <div class="actions">${button('primary', 'start', 'Continua')}</div>`);
+    <details class="advanced"><summary>La di riferimento · <span id="tuning">${saved.a4}</span> Hz</summary>
+    <p class="note">Scegli lo stesso La della tua banda, orchestra o accordatore.</p>
+    ${group('a4', 'La di riferimento, in hertz', [440, 441, 442, 443].map((v) => ({ id: v, label: String(v) })), saved.a4)}</details>
+    ${session ? '<p class="warn">Una nuova sessione sostituirà quella in pausa.</p>' : ''}
+    <div class="actions">${button('primary', 'start', session ? 'Inizia una nuova sessione' : 'Continua')}
+    ${session ? button('secondary', 'resume', 'Riprendi la sessione precedente') : ''}</div>`);
 }
 
 let timer = null;
 
 function showPrepare(problem = '') {
   clearInterval(timer);
-  const started = session.step > 0 || session.moves > 0 || session.readings.length > 0;
+  const started = session.step > 0 || session.moves > 0 || session.readings.length > 0 || session.takes.length > 0 || session.retouch || session.paused;
   layout('prepare', `${plainBar(session.instrument.name)}
-    ${slideDrawing({ label: 'Pompa completamente chiusa', legs: session.slide.legs })}<p class="say" id="clock" role="timer">5:00</p>`, `
+    ${slideDrawing({ from: started ? session.positions[session.slide.id] : 0, to: started ? session.positions[session.slide.id] : 0, span: Math.max(40, session.positions[session.slide.id]), label: started ? 'Posizione salvata' : 'Pompa completamente chiusa', legs: session.slide.legs })}<p class="say" id="clock" role="timer">5:00</p>`, `
     <h1>${started ? 'Riprendiamo da dove eri' : 'Chiudi le pompe e scalda lo strumento'}</h1>
     <p>${started
     ? 'Lascia le pompe dove le hai messe. Se lo strumento si è raffreddato, scaldalo di nuovo con note lunghe.'
-    : `${closeSlidesText(session.instrument)} Poi suona note lunghe nel registro medio: uno strumento freddo è calante e falserebbe le misure.`}</p>
+    : `${closeSlidesText(session.instrument)} Poi suona note lunghe nel registro medio: a freddo l’intonazione può cambiare.`}</p>
     <p class="error" id="problem" role="alert">${problem}</p>
     <div class="actions">
       <button class="primary" data-act="warm">Avvia i 5 minuti</button>
       <button class="secondary" data-act="listen">È già caldo, ascolta</button>
     </div>
-    <p class="note">Il suono viene analizzato qui e non lascia il tuo dispositivo.</p>`);
+    <p class="note">La a ${session.a4} Hz · Il suono resta sul dispositivo.</p>`);
 }
 
 function startWarmup(button) {
@@ -156,7 +161,7 @@ function startWarmup(button) {
     slide.style.setProperty('--breath', 1 - left / WARMUP_SECONDS);
     if (left > 0) return;
     clearInterval(timer);
-    clock.textContent = 'Caldo';
+    clock.textContent = '5 minuti';
     listen.className = 'primary';
     listen.textContent = 'Comincia ad ascoltare';
   };
@@ -175,11 +180,24 @@ function showMeasure() {
   layout('measure', `${retouch ? plainBar('Ritocco finale') : stepsBar()}
     ${slideDrawing({ from: at, to: at, span: Math.max(40, at), label: 'Avanzamento della nota', legs })}
     <p class="say" id="say" aria-live="polite">Suona ${label}</p>`, `
+    <p class="eyebrow">${count}${take}</p>
     <div class="score">${staffDrawing(note.midi, instrument.reading)}
       <div><h1>${label}</h1>${valvesDrawing(note.press, instrument)}<p>${pressText(instrument, note)}</p></div></div>
-    <p>${retouch && !note.slideId ? `È una posizione alternativa: controlla bene i ${instrument.words}. ` : ''}Suona come fai di solito, senza correggere con le labbra.</p>
-    <div class="foot"><p>${count}${take}</p><button class="link" data-act="remeasure">${retouch ? 'Ricomincia la verifica' : 'Ricomincia questa pompa'}</button></div>`);
+    <p>${retouch && !note.slideId ? `È una posizione alternativa: controlla bene i ${instrument.words}. ` : ''}${session.takes.length === 2 ? 'Le prime due misure sono diverse. Ripeti la nota con un soffio regolare.' : 'Tieni la nota per circa 3 secondi, senza correggerla con le labbra.'}</p>
+    <div class="foot">${button('secondary','pause','Fai una pausa')}<button class="link" data-act="remeasure">${retouch ? 'Ricomincia la verifica' : 'Ricomincia questa pompa'}</button></div>`);
   if (simulated) addSimulator();
+}
+
+function showRetry() {
+  stopListening();
+  const label = noteLabel(session.note, session.notes, session.instrument.reading);
+  layout('retry', `${plainBar(session.instrument.name)}${staffDrawing(session.note.midi, session.instrument.reading)}
+    <p class="say">${label}</p>`, `
+    <p class="eyebrow">Nota ${session.noteIndex + 1} di ${session.notes.length}</p>
+    <h1>La nota è ancora instabile</h1>
+    <p>Lascia le pompe dove sono. Ripeti ${label} con un soffio regolare, lontano da altre sorgenti sonore.</p>
+    <p class="note">Ripartirai da questa nota. Le altre misure restano salvate.</p>
+    <div class="actions">${button('primary','retry','Riprova')}${button('secondary','pause','Fai una pausa')}</div>`);
 }
 
 let actual = {}; // millimetri a cui l'utente dice di aver messo le pompe
@@ -193,7 +211,7 @@ function showAdvice() {
   const goOn = next ? `Passa alla ${lowerFirst(next.name)}`
     : session.needsRetouch ? 'Cerca posizioni alternative' : 'Vedi il riepilogo';
   const plan = blockedPlan(instrument, a.status, Boolean(next));
-  const notes = `Le note ${playedWith(instrument, slide)} sono in media ${pitchWord(a.error)}`;
+  const notes = `Le note ${playedWith(instrument, slide)} risultano in media ${pitchWord(a.error)}`;
   const move = a.to - a.from;
   let say;
   let title;
@@ -202,26 +220,26 @@ function showAdvice() {
   actual = { [slide.id]: a.to };
 
   if (a.status === 'move') {
-    say = `${a.to} mm`;
+    say = `<small>Posizione finale stimata</small>${a.to} mm`;
     if (a.from === 0) title = `Estrai la ${name} di ${a.to} mm`;
     else if (a.to === 0) title = `Richiudi del tutto la ${name}`;
     else title = `${move > 0 ? 'Estrai ancora' : 'Fai rientrare'} di ${Math.abs(move)} mm la ${name}`;
-    body = `<p>${notes}. ${a.to > 0 ? `Il tubo interno deve restare scoperto di ${a.to} mm${a.from > 0 ? ' in totale' : ''}.` : ''}
+    body = `<p>${notes}. ${a.to > 0 ? `Misura dalla posizione chiusa. Il tubo interno deve restare scoperto di ${a.to} mm${a.from > 0 ? ' in totale' : ''}.` : ''}
       ${slide.hint ?? ''}</p>
       ${a.capped ? `<p>Servirebbe di più, ma questa pompa si ferma a ${a.to} mm. Mettila lì e verifico quanto resta.</p>` : ''}
       ${a.long ? '<p class="warn">È un’estrazione insolitamente lunga. Se la pompa balla o sta per sfilarsi fermati e tocca “Non esce fin lì”.</p>' : ''}`;
     controls = stepper(slide.id, 'Pompa messa a', a.to) + button('primary', 'moved', 'Fatto, verifica')
       + (move > 0 && !a.capped ? button('secondary', 'stops', 'Non esce fin lì') : '');
   } else if (a.status === 'ok') {
-    say = 'Intonata';
+    say = 'Entro ±5 cent';
     title = `${slide.name} a posto`;
-    body = `<p>${notes}${exact(a.error) ? '' : ', una differenza che quasi non si sente'}. ${a.to === 0 ? 'Lasciala chiusa.' : `Resta a ${a.to} mm.`}</p>`;
+    body = `<p>${notes}${exact(a.error) ? '' : ', entro la tolleranza scelta'}. ${a.to === 0 ? 'Lasciala chiusa.' : `Resta a ${a.to} mm.`}</p>`;
     controls = button('primary', 'next', goOn);
   } else if (a.status === 'flat') {
     say = 'Già chiusa';
     title = `La ${name} non può accorciarsi oltre`;
     if (slide.id === 'main') {
-      body = `<p>${notes}, ma la pompa è già tutta dentro. Di solito lo strumento è ancora freddo: suona qualche minuto e rimisura. Se non cambia, controlla il La di riferimento (ora ${session.a4} Hz).${instrument.coulisse ? ` ${plan}` : ''}</p>`;
+      body = `<p>${notes}, ma la pompa è già tutta dentro. Se lo strumento è freddo, suona qualche minuto e rimisura. Se non cambia, controlla il La di riferimento (ora ${session.a4} Hz).${instrument.coulisse ? ` ${plan}` : ''}</p>`;
       controls = button('primary', 'remeasure', 'Rimisura') + button('secondary', 'next', 'Continua comunque');
     } else {
       body = `<p>${notes}, ma la pompa è già tutta dentro. Lasciala chiusa. ${plan}</p>`;
@@ -235,7 +253,7 @@ function showAdvice() {
   } else {
     say = `${a.to} mm`;
     title = `Lascia la ${name} a ${a.to} mm`;
-    body = `<p>${notes}. Dopo tre correzioni la misura cambia ancora: ormai conta più la stabilità del suono che la pompa. Vai avanti, oppure riprova a labbra riposate.</p>`;
+    body = `<p>${notes}. Lo scarto resta oltre la tolleranza. Controlla la posizione con il righello. Vai avanti, oppure riprova a labbra riposate.</p>`;
     controls = button('primary', 'next', goOn) + button('secondary', 'remeasure', 'Rimisura');
   }
 
@@ -243,9 +261,9 @@ function showAdvice() {
   const table = readings.map((r) => `<div><dt>${noteLabel(r, readings, instrument.reading)}</dt><dd>${signed(r.cents)} cent</dd></div>`).join('');
   layout(`advice ${a.status}`, `${stepsBar()}
     ${slideDrawing({ from: a.from, to: a.to, span: Math.max(30, a.to, a.from), ruler: true, legs: slide.legs })}
-    <p class="say" role="status">${say}</p>`,
+    <div class="say" role="status">${say}</div>`,
   `<h1>${title}</h1>${body}
-    <details><summary>Le note misurate</summary><dl>${table}</dl></details>
+    <details><summary>Le note misurate</summary><dl>${table}</dl><p class="note">Scarti rispetto al La a ${session.a4} Hz. + significa crescente, − calante. La stima tiene conto anche del peso delle note e, per le valvole, delle misure a vuoto.</p></details>
     <div class="actions">${controls}</div>`);
 }
 
@@ -288,8 +306,8 @@ function showRetouch() {
     const blocked = slides.filter((s) => session.blocked[s.id]).map((s) => lowerFirst(s.name));
     title = moved.length ? 'Ritocca le altre pompe' : 'Usa posizioni alternative';
     intro = `La ${blocked.join(' e la ')} ${blocked.length > 1 ? 'non possono' : 'non può'} correggere oltre. ${moved.length
-      ? 'Con questi spostamenti e qualche posizione alternativa lo strumento suona più intonato.'
-      : 'Con qualche posizione alternativa lo strumento suona più intonato.'}`;
+      ? 'Con questi spostamenti e qualche posizione alternativa potresti ridurre lo scarto. Verifica le note dopo la regolazione.'
+      : 'Con qualche posizione alternativa potresti ridurre lo scarto. Prova e confronta le note.'}`;
     const rows = after.map((n, i) => ({ ...n, old: before[i].normalError, gain: Math.abs(before[i].normalError) - Math.abs(n.pickError) }));
     const list = (heading, items) => (items.length ? `<h2>${heading}</h2><ul class="notes">${items.map((n) => noteRow(
       instrument,
@@ -302,6 +320,7 @@ function showRetouch() {
   }
   layout(`advice retouch ${stage}`, `${plainBar('Ritocco finale')}${hero}`, `
     <h1>${title}</h1><p>${intro}</p>
+    ${moved.some(s => moves[s.id] > s.longPull) ? '<p class="warn">Estrazione lunga. Se la pompa perde stabilità, lasciala nella posizione precedente e indica la misura effettiva.</p>' : ''}
     <div class="actions">${moved.map((s) => stepper(s.id, `${s.short} ${moveText(positions[s.id], moves[s.id])}`, moves[s.id])).join('')}
       ${button('primary', 'retouched', moved.length ? 'Fatto, verifica' : 'Verifica le posizioni')}
       ${button('secondary', 'decline', moved.length ? 'Lascia le pompe come sono' : 'Salta la verifica')}</div>
@@ -316,7 +335,7 @@ function fingeringsSection(instrument, fingerings) {
     : noteRow(instrument, n.midi, fingerText(instrument, n.normal),
       `${n.normalError > 0 ? 'abbassala' : 'alzala'} di circa ${Math.abs(Math.round(n.normalError))} cent`));
   const part = (title, items) => (items.length ? `<h2>${title}</h2><ul class="notes">${items.map(row).join('')}</ul>` : '');
-  return part('Posizioni da usare', fingerings.filter((n) => n.pick))
+  return part('Posizioni da provare', fingerings.filter((n) => n.pick))
     + part('Da correggere con le labbra', fingerings.filter((n) => !n.pick));
 }
 
@@ -331,17 +350,20 @@ function showSummary(result, fresh) {
     return `<div><dt>${c.press.join('+')}${where ? `<small>${where}</small>` : ''}</dt>
       <dd>Cresce di circa ${Math.round(c.cents)} cent. ${liveTip(instrument, result.a4, c, TOLERANCE)}</dd></div>`;
   }).join('');
+  const outside = instrument.slides.filter(s => Math.abs(result.residuals?.[s.id]) > TOLERANCE);
   layout('summary', `${plainBar(`${instrument.title}. La a ${result.a4} Hz`)}<ol class="rack">${rows}</ol>`, `
-    <h1>${fresh ? 'Strumento intonato' : 'Ultima intonazione'}</h1>
-    <p>Sono le estrazioni a partire dalle pompe chiuse. Se cambia la temperatura, ritocca solo ${instrument.leadpipe ? 'il cannello' : 'la generale'}.</p>
+    <h1>${fresh ? 'Riepilogo delle regolazioni' : 'Ultima intonazione'}</h1>
+    ${outside.length ? `<p class="warn">Scarto oltre ±5 cent rispetto al riferimento di regolazione: ${outside.map(s => s.short).join(", ")}.</p>` : ""}
+    <p>Le posizioni sono misurate a partire dalle pompe chiuse. Se cambia la temperatura, ricontrolla prima ${instrument.leadpipe ? 'il cannello' : 'la generale'}.</p>
     ${result.fingerings ? fingeringsSection(instrument, result.fingerings) : combos ? `<h2>Combinazioni che restano crescenti</h2>
-      <p class="note">È un limite di tutti gli ottoni a pistoni o cilindri, non delle tue pompe. Valori calcolati, non misurati.</p>
+      <p class="note">Sono stime del modello. Verifica ogni combinazione suonandola prima di correggere.</p>
       <dl class="combos">${combos}</dl>` : ''}
     <div class="actions"><button class="primary" data-act="home">Torna all’inizio</button></div>`);
 }
 
 function showSession() {
   if (session.phase === 'measure') listenForNote();
+  else if (session.phase === 'retry') showRetry();
   else if (session.phase === 'advice') showAdvice();
   else if (session.phase === 'retouch') showRetouch();
   else {
@@ -380,6 +402,8 @@ function stopListening() {
 }
 
 async function beginListening() {
+  session.paused = false;
+  save();
   const mine = ++request;
   clearInterval(timer);
   listener.onFrame = null;
@@ -416,6 +440,7 @@ function listenForNote(afterTake = false) {
   const say = document.getElementById('say');
   const slide = app.querySelector('.slide');
   let quietSince = null;
+  let unstableSince = null;
   let shown = '';
   const tell = (text) => {
     if (text !== shown) say.textContent = shown = text;
@@ -427,6 +452,16 @@ function listenForNote(afterTake = false) {
     slide.classList.toggle('wrong', r.state === 'wrong');
     if (r.state !== 'silence') quietSince = null;
     else quietSince ??= frame.time;
+
+    if (r.state === 'unstable') {
+      unstableSince ??= frame.time;
+      if (frame.time - unstableSince >= 1.5) {
+        session.takes = [];
+        session.phase = 'retry';
+        showSession();
+        return;
+      }
+    } else unstableSince = null;
 
     if (r.state === 'done') {
       listener.onFrame = null;
@@ -494,12 +529,24 @@ const actions = {
     saved.setups[setup.family] = setup;
     session = new Session({ config: setup, a4: saved.a4, limits: saved.limits[resolveInstrument(setup).id] });
     virtual = null;
+    save();
     showPrepare();
   },
   last: ({ id }) => showSummary(saved.last[id], false),
   resume: () => (session.phase === 'measure' ? showPrepare() : showSession()),
   warm: (_, el) => startWarmup(el),
   listen: beginListening,
+  retry() {
+    session.retryNote();
+    beginListening();
+  },
+  pause() {
+    session.retryNote();
+    session.paused = true;
+    session.takes = [];
+    save();
+    showHome();
+  },
   remeasure() {
     session.remeasure();
     beginListening();
@@ -556,6 +603,7 @@ app.addEventListener('change', ({ target }) => {
   if (target.type !== 'radio') return;
   if (target.name === 'a4') {
     saved.a4 = Number(target.value);
+    document.getElementById('tuning').textContent = saved.a4;
     save();
     return;
   }

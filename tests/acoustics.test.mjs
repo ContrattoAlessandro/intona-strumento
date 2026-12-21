@@ -36,3 +36,12 @@ test('risposta della pompa: prudente e limitata', () => {
   assert.ok(learnResponse(30, -10) >= 0.6);
   near(learnResponse(20, 16), 0.84, 0.01);
 });
+
+test('il consiglio evita alternative peggiori, anche quando sono calanti', async () => {
+  const { liveTip } = await import('../www/js/texts.js');
+  const combo = { press: [1, 3], cents: 18, instead: [4] };
+  const tip = insteadCents => liveTip(variant('euphonium'), 440, { ...combo, insteadCents }, 5);
+  assert.doesNotMatch(tip(-24), /Prova 4/);
+  assert.doesNotMatch(tip(22), /Prova 4/);
+  assert.match(tip(-2), /Prova 4/);
+});

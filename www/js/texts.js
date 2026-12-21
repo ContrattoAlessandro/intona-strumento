@@ -1,6 +1,6 @@
 // Le parole che cambiano da strumento a strumento. Solo funzioni pure.
 import { noteInfo } from './instruments.js';
-import { openLength, pullForCents } from './acoustics.js';
+import { currentLength, openLength, pullForCents } from './acoustics.js';
 
 export const lowerFirst = (text) => text[0].toLowerCase() + text.slice(1);
 
@@ -55,21 +55,21 @@ export function closeSlidesText({ coulisse, valves, words, sides }) {
 
 /** Come correggere, mentre si suona, una combinazione crescente. */
 export function liveTip(instrument, a4, { press, side = 0, cents, instead, insteadCents }, tolerance) {
-  if (instead) {
-    return `Usa ${instead.join('+')}${insteadCents > tolerance ? `, che cresce solo di ${Math.round(insteadCents)} cent` : ''}.`;
+  if (instead && Math.abs(insteadCents) < Math.abs(cents) - tolerance) {
+    return `Prova ${instead.join('+')} e verifica la nota. Scarto stimato: ${Math.round(insteadCents)} cent.`;
   }
   if (instrument.live === 'mano') return 'Abbassala con le labbra o chiudendo un poco la mano nella campana.';
   const semitones = press.reduce((n, v) => n + instrument.drops[v], 0);
-  const mm = Math.round(pullForCents(openLength(instrument.sides[side].fundamental, a4), semitones, cents));
+  const mm = Math.round(pullForCents(currentLength(openLength(instrument.sides[side].fundamental, a4), cents), semitones, cents));
   if (instrument.live === 'anello') {
     const finger = press.includes(3) ? 3 : 1;
     // Anello e grilletto hanno una corsa breve: oltre, il resto tocca alle labbra.
     if (mm > instrument.slides.find((s) => s.valve === finger).longPull) {
-      return `Estrai il ${finger}° quanto puoi mentre suoni, con l’anello o la leva, e per il resto correggi con le labbra.`;
+      return `Se hai una leva o un anello, prova una piccola estrazione della pompa del ${finger}° senza forzare. Ricontrolla la nota.`;
     }
-    return `Estrai il ${finger}° di altri ${mm} mm mentre suoni, con l’anello o la leva, oppure correggi con le labbra.`;
+    return `Se hai una leva o un anello, prova a estrarre gradualmente la pompa del ${finger}° (stima: ${mm} mm). Verifica la nota.`;
   }
-  return `Correggi con le labbra, oppure estrai il 1° di altri ${mm} mm mentre suoni.`;
+  return 'Controlla la nota con l’accordatore. Se è crescente, prova ad abbassarla leggermente con le labbra.';
 }
 
 /** Che cosa fare quando una pompa non può correggere oltre. */

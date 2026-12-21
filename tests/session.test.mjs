@@ -146,3 +146,31 @@ test('trombone: pompa bloccata, nessun ritocco e nessuna diteggiatura', () => {
   assert.equal(s.retouch, null);
   assert.deepEqual(s.summary().combinations, []);
 });
+
+test('misure discordanti: ripresa della stessa nota senza perdere le precedenti', () => {
+  for (const third of [36, 7]) {
+    const s = new Session(setups[0]);
+    for (const c of [4, 5, 0, 14, third]) s.addTake(c);
+    assert.equal(s.phase, 'retry');
+    assert.equal(s.advice, null);
+    assert.deepEqual(s.takes, []);
+    const resumed = Session.restore(JSON.parse(JSON.stringify(s)));
+    resumed.retryNote();
+    assert.equal(resumed.noteIndex, 1);
+    for (const c of [NaN, Infinity, 5, 7]) resumed.addTake(c);
+    assert.deepEqual(resumed.readings.map(r => r.cents), [4.5, 6]);
+  }
+});
+
+test('la pompa generale recupera la lunghezza mancante, per tutto il catalogo', () => {
+  for (const config of allConfigs()) {
+    const s = new Session({ config, a4: 440 });
+    const targetHz = 440 * Math.pow(Math.pow(2, 1 / 12), s.instrument.fundamentalMidi - 69);
+    for (const ratio of [1.01, 1.04]) {
+      const currentHz = targetHz * ratio;
+      const expected = Math.round(173500 * (1 / targetHz - 1 / currentHz) / s.slide.legs);
+      s.readings = s.notes.map(note => ({ ...note, cents: 1200 * Math.log(ratio) / Math.LN2 }));
+      assert.equal(s.judge().to, expected, s.instrument.title);
+    }
+  }
+});

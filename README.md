@@ -14,3 +14,7 @@ Il suono viene analizzato sul dispositivo: nulla viene registrato o inviato.
 - Test: `npm test`
 
 La cartella `www/` è l'app completa, senza librerie né compilazione. A ogni push su `main` viene pubblicata su GitHub Pages.
+
+## Attendibilità e prove
+
+I millimetri sono stime da verificare suonando. Vedi [modello acustico e protocollo di verifica](VERIFICA.md) e [scheda per le misure](prove-ottoni.csv).

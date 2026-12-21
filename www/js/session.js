@@ -1,7 +1,7 @@
 // Il percorso di intonazione: quale nota suonare, che consiglio dare, quando passare oltre.
 import { resolveInstrument, targetNotes } from './instruments.js';
 import {
-  TOLERANCE, centsForPull, learnResponse, openLength, pullForCents, weightedMean,
+  TOLERANCE, centsForPull, currentLength, learnResponse, openLength, pullForCents, weightedMean,
 } from './acoustics.js';
 import {
   OFF_PITCH, applyMoves, buildModel, chooseFingerings, combinationErrors, findRetouch, learnLoop, positionKey, pressError,
@@ -27,8 +27,9 @@ export class Session {
       config, a4,
       step: 0,
       moves: 0,
-      phase: 'measure', // measure | advice | retouch | done
+      phase: 'measure', // measure | retry | advice | retouch | done
       noteIndex: 0,
+      paused: false,
       takes: [],
       readings: [],
       advice: null,
@@ -66,9 +67,19 @@ export class Session {
   }
 
   addTake(cents) {
-    if (this.phase !== 'measure') return;
+    if (this.phase !== 'measure' || !Number.isFinite(cents)) return;
     this.takes.push(cents);
     if (this.takes.length < this.takesNeeded) return;
+    if (this.takes.length === 3) {
+      const [a, b, c] = [...this.takes].sort((x, y) => x - y);
+      // Due coppie plausibili ma discordi fra gli estremi sono ambigue.
+      const matchingPairs = Number(b - a <= TAKE_DISAGREEMENT) + Number(c - b <= TAKE_DISAGREEMENT);
+      if (matchingPairs !== 1) {
+        this.takes = [];
+        this.phase = 'retry';
+        return;
+      }
+    }
     const { side, partial, weight, midi, press } = this.note;
     this.readings.push({ side, partial, weight, midi, press, cents: combineTakes(this.takes) });
     this.takes = [];
@@ -116,7 +127,7 @@ export class Session {
     }
 
     if (this.pending) {
-      const expected = centsForPull(this.lengthFor(slide), slide.n, this.pending.mm, slide.legs);
+      const expected = centsForPull(currentLength(this.lengthFor(slide), this.pending.before), slide.n, this.pending.mm, slide.legs);
       this.response[slide.id] = learnResponse(expected, this.pending.before - error);
       this.pending = null;
     }
@@ -131,7 +142,8 @@ export class Session {
 
     // Se questa pompa non è ancora stata mossa, vale quanto imparato dalla generale.
     const response = this.response[slide.id] ?? this.response.main ?? 1;
-    const delta = pullForCents(this.lengthFor(slide), slide.n, error, slide.legs) / response;
+    // La formula parte dalla lunghezza attuale, non da quella di arrivo.
+    const delta = pullForCents(currentLength(this.lengthFor(slide), error), slide.n, error, slide.legs) / response;
     const ideal = Math.max(0, Math.round(position + delta));
     const to = Math.min(ideal, limit);
     if (to === position) return { ...base, status: 'limit' };
@@ -157,6 +169,10 @@ export class Session {
     if (this.advice?.status !== 'move') return;
     this.limits[this.slide.id] = mm;
     this.confirmMove(mm);
+  }
+
+  retryNote() {
+    if (this.phase === 'retry') this.phase = 'measure';
   }
 
   startMeasure() {

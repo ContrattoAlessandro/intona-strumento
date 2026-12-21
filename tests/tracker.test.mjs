@@ -56,3 +56,16 @@ test('tra due prese la nota deve finire', () => {
   run(tr, 0.5, () => null, 4);
   assert.equal(run(tr, 4, () => 5, 4.6).state, 'done');
 });
+
+test('la tenuta non si completa sul silenzio o su una nota errata', () => {
+  for (const end of [null, 100, Infinity]) {
+    const r = run(make(), 2.6, t => t < 2.43 ? 0 : end);
+    assert.notEqual(r.state, 'done');
+  }
+});
+
+test('un’interruzione dei campioni non vale come tenuta', () => {
+  const tracker = make();
+  run(tracker, 1.8, () => 0);
+  assert.notEqual(run(tracker, 1.2, () => 0, 2.2).state, 'done');
+});

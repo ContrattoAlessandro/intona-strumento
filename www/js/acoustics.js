@@ -18,6 +18,11 @@ export function pullForCents(length, n, cents, legs = 2) {
   return (length * 2 ** (n / 12) * (2 ** (cents / 1200) - 1)) / legs;
 }
 
+/** Lunghezza equivalente a partire dallo scarto rispetto al bersaglio. */
+export function currentLength(targetLength, error) {
+  return targetLength * 2 ** (-error / 1200);
+}
+
 /** Operazione inversa: di quanti cent scende la nota estraendo `mm`. */
 export function centsForPull(length, n, mm, legs = 2) {
   return 1200 * Math.log2(1 + (legs * mm) / (length * 2 ** (n / 12)));

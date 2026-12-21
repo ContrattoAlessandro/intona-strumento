@@ -32,7 +32,7 @@ export class NoteTracker {
 
   /** @returns {{state:'silence'|'release'|'attack'|'hold'|'unstable'|'wrong'|'done'}} */
   push({ hz, clarity, rms, time }) {
-    const sounding = hz !== null && clarity > 0.85 && rms > this.floor;
+    const sounding = Number.isFinite(hz) && hz > 0 && clarity > 0.85 && rms > this.floor;
 
     if (this.needRelease) {
       if (sounding) this.quietSince = null;
@@ -42,15 +42,16 @@ export class NoteTracker {
     }
 
     if (!sounding) {
-      if (this.lastGood !== null && time - this.lastGood < GAP) return this.status(time);
+      if (this.lastGood !== null && time - this.lastGood < GAP) return this.status(this.lastGood, false);
       this.reset();
       return { state: 'silence' };
     }
 
     const cents = centsBetween(hz, this.reference);
     if (cents < LOW || cents > HIGH) {
+      if (this.wrong.length >= 12) this.wrong.splice(1, 1);
       this.wrong.push({ time, midi: 69 + 12 * Math.log2(hz / this.a4) });
-      if (time - this.wrong[0].time < 0.4) return this.status(time);
+      if (time - this.wrong[0].time < 0.4) return this.status(time, false);
       const midi = Math.round(median(this.wrong.slice(-8).map((w) => w.midi)));
       const keep = this.wrong;
       this.reset();
@@ -59,6 +60,7 @@ export class NoteTracker {
       return { state: 'wrong', midi };
     }
 
+    if (this.lastGood !== null && time - this.lastGood >= GAP) this.reset();
     this.wrong = [];
     this.start ??= time;
     this.lastGood = time;
@@ -67,10 +69,11 @@ export class NoteTracker {
     return this.status(time);
   }
 
-  status(time) {
+  status(time, valid = true) {
     if (this.start === null) return { state: 'silence' };
     if (!this.frames.length) return { state: 'attack', progress: 0 };
     const held = time - this.frames[0].time;
+    if (!valid) return { state: 'hold', progress: Math.min(held / HOLD, 0.99) };
     if (held < HOLD) return { state: 'hold', progress: held / HOLD };
     const values = this.frames.map((f) => f.cents);
     const sorted = [...values].sort((a, b) => a - b);

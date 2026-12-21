@@ -267,14 +267,16 @@ test('nessuna pompa bloccata, o solo generale calante: nessun ritocco', () => {
   assert.equal(cold.result.fingerings, null);
 });
 
-test('l’ultima correzione è una sola e non supera mai l’estrazione sicura', () => {
+// Nel caso crescente entrambe le pompe sono già al limite stimato o oltre.
+// Nel caso calante c’è spazio per un solo ritocco verso l’interno.
+for (const offset of [14, -14]) test(`ritocco con scarto ${offset} cent: rispetta la corsa e non si ripete`, () => {
   const s = new Session(setups[1]);
   const v = new VirtualInstrument(s.instrument, 442, { sharp: { main: 24, v1: 22 }, stops: { v1: 16 }, response: 0.85, jitter: 0 });
   let fixes = 0;
   for (let i = 0; i < 300 && s.phase !== 'done'; i++) {
     if (s.phase === 'measure') {
       const { partial, press, midi, slideId } = s.note;
-      const off = s.retouch && slideId ? 14 : 0; // la verifica sente sempre note più crescenti del previsto
+      const off = s.retouch && slideId ? offset : 0;
       s.addTake(centsBetween(v.frequency(partial, press), midiToHz(midi, 442)) + off);
     } else if (s.phase === 'retouch') {
       if (s.retouch.stage === 'fix') {
@@ -288,5 +290,5 @@ test('l’ultima correzione è una sola e non supera mai l’estrazione sicura',
     v.positions = { ...s.positions };
   }
   assert.equal(s.phase, 'done');
-  assert.equal(fixes, 1);
+  assert.equal(fixes, offset > 0 ? 0 : 1);
 });
