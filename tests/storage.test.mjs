@@ -42,7 +42,23 @@ test('una sessione a metà continua, un ritocco a metà si scarta', () => {
   assert.equal(loadSaved({ ...old(), session: { ...session, retouch: {} } }).session, null);
 });
 
-test('memoria vuota o con strumenti sconosciuti', () => {
+test('i dati della seconda versione restano, senza gli elenchi che ora si calcolano al momento', () => {
+  const id = 'euphonium-sib-4c-pistoni';
+  const config = configOf('euphonium', { build: '4c' });
+  const last = { [id]: { config, a4: 442, positions: { main: 21 }, residuals: { main: 3 }, combinations: [], fingerings: null, date: 7 } };
+  const session = { config, a4: 442, step: 1, moves: 0, phase: 'measure', noteIndex: 0, takes: [], readings: [], tendency: [{ 4: 0, 3: 2, 2: 0 }], openResidual: [2], positions: { main: 21, v2: 0, v1: 0, v3: 0, v4: 0 }, retouch: null };
+  const data = loadSaved({ version: 2, a4: 440, setups: {}, last, limits: { [id]: { v1: 8 } }, session });
+  assert.deepEqual([data.version, data.a4, data.limits[id].v1, data.scale], [3, 440, 8, null]);
+  assert.deepEqual(data.last[id], { config, a4: 442, positions: { main: 21 }, residuals: { main: 3 }, date: 7 });
+  const s = Session.restore(data.session);
+  assert.deepEqual([s.stage, s.control, s.targets, s.note.midi], ['slides', false, {}, 52]);
+  assert.deepEqual(loadSaved(JSON.parse(JSON.stringify(data))), data);
+  assert.equal(loadSaved({ version: 2, last: {}, limits: {}, session: { ...session, retouch: {} } }).session, null);
+});
+
+test('memoria vuota, con strumenti sconosciuti o con valori impossibili', () => {
   assert.equal(loadSaved(null).a4, 442);
   assert.deepEqual(loadSaved({ version: 2, last: { 'arpa-x-1-y': {} }, limits: {} }).last, {});
+  assert.deepEqual([loadSaved({ version: 3, a4: 12, scale: 900 }).a4, loadSaved({ version: 3, a4: 12, scale: 900 }).scale], [442, null]);
+  assert.equal(loadSaved({ version: 3, scale: 6.2 }).scale, 6.2);
 });

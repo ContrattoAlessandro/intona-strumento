@@ -1,15 +1,21 @@
 // Il percorso di intonazione: quale nota suonare, che consiglio dare, quando passare oltre.
-import { resolveInstrument, targetNotes } from './instruments.js';
+import { controlNote, resolveInstrument, targetNotes } from './instruments.js';
 import {
   TOLERANCE, centsForPull, currentLength, learnResponse, openLength, pullForCents, weightedMean,
 } from './acoustics.js';
 import {
-  OFF_PITCH, applyMoves, buildModel, chooseFingerings, combinationErrors, findRetouch, learnLoop, positionKey, pressError,
+  applyMoves, buildModel, chooseFingerings, compromise, extraNotes, findRetouch, learnLoop, positionKey, pressError,
 } from './fingerings.js';
 
 const MAX_MOVES = 3;
+const FINAL_MOVES = 2;
+const FINAL_TOLERANCE = 3; // cent: la generale sposta tutte le note, merita più precisione
 const TAKE_DISAGREEMENT = 8; // cent
 const MAX_ALTERNATIVES_TO_PLAY = 4;
+const DRIFT_TRUST = 0.6; // quanto credere a una sola nota di controllo: il resto è variabilità di chi suona
+const COLD_AFTER = 3 * 60 * 1000; // millisecondi di pausa dopo i quali lo strumento si è raffreddato
+const DOUBT_FROM = 10; // cent attesi: sotto, la variabilità di chi suona può ingannare
+const DOUBT_RATIO = [0.35, 2]; // fuori da qui la pompa non è dove si crede
 
 const mean = (v) => v.reduce((a, b) => a + b, 0) / v.length;
 
@@ -21,28 +27,39 @@ function combineTakes(takes) {
 }
 
 export class Session {
-  constructor({ config, a4, limits = {} }) {
-    const { sides, slides } = resolveInstrument(config);
+  /**
+   * start: { positions, response, tendency, openResidual } dell'ultima intonazione, per non ripartire da pompe chiuse
+   * only: 'final' per ritoccare solo la generale, 'extra' per misurare le note acute della mappa
+   */
+  constructor({ config, a4, limits = {}, start = {}, only = null }) {
+    const instrument = resolveInstrument(config);
+    const { sides, slides } = instrument;
     Object.assign(this, {
-      config, a4,
+      config, a4, only,
+      stage: only ?? 'slides', // slides | retouch | final | extra
       step: 0,
       moves: 0,
       phase: 'measure', // measure | retry | advice | retouch | done
       noteIndex: 0,
-      paused: false,
+      control: only === 'extra', // prima di tutto si riascolta una nota a vuoto
       takes: [],
       readings: [],
       advice: null,
+      targets: compromise(instrument),
       // Un valore per lato: due nel corno doppio, uno negli altri strumenti.
-      tendency: sides.map(() => ({})), // scostamento proprio di ogni armonico
-      openResidual: sides.map(() => 0),
-      response: {},
-      positions: Object.fromEntries(slides.map((s) => [s.id, 0])),
+      tendency: start.tendency ?? sides.map(() => ({})), // scostamento proprio di ogni armonico
+      openResidual: start.openResidual ?? sides.map(() => 0), // scarto a vuoto adesso: segue lo strumento che si scalda
+      drift: 0, // di quanto è salito da quando si è regolata la generale
+      response: { ...start.response },
+      positions: Object.fromEntries(slides.map((s) => [s.id, start.positions?.[s.id] ?? 0])),
       residuals: {},
+      measured: {}, // posizioni sentite davvero, per positionKey: scarto rispetto al riferimento
       limits: { ...limits }, // fine corsa segnalati, in mm
       blocked: {}, // pompe che non possono correggere oltre: stuck | flat
-      retouch: null, // ritocco finale, solo se una pompa è bloccata
+      retouch: null, // posizioni alternative e pompe da ritoccare, solo se una pompa è bloccata
       pending: null, // ultimo spostamento, da confrontare con la prossima misura
+      report: [], // una riga per nota e pompa, da copiare nella scheda delle prove
+      savedAt: null,
     });
   }
 
@@ -53,16 +70,29 @@ export class Session {
 
   get instrument() { return resolveInstrument(this.config); }
   get slides() { return this.instrument.slides; }
-  get slide() { return this.slides[this.step]; }
-  get notes() { return this.retouch?.notes ?? targetNotes(this.instrument, this.slide); }
+  get slide() { return this.slides[this.stage === 'slides' ? this.step : 0]; }
+  /** Le note da suonare adesso, senza quella di controllo. */
+  get ownNotes() {
+    if (this.stage === 'retouch') return this.retouch.notes;
+    if (this.stage === 'extra') return extraNotes(this.instrument);
+    return targetNotes(this.instrument, this.slide);
+  }
+  get notes() {
+    if (!this.control) return this.ownNotes;
+    const { side, valve } = this.stage === 'slides' ? this.slide : { side: 0, valve: null };
+    return [controlNote(this.instrument, valve === null ? 0 : side), ...this.ownNotes];
+  }
   get note() { return this.notes[this.noteIndex]; }
   /** Lunghezza giusta, a vuoto, del lato a cui appartiene la pompa. */
   lengthFor(slide) { return openLength(this.instrument.sides[slide.side].fundamental, this.a4); }
-  get isCheck() { return this.moves > 0 || this.retouch !== null; }
-  /** Nella prima misura ogni nota si suona due volte, nella verifica una sola. */
+  get isCheck() { return this.moves > 0 || this.stage !== 'slides'; }
+  /** Quanto dovrebbe risultare la nota di controllo se lo strumento non fosse cambiato. */
+  get expectedControl() { return this.openResidual[this.note.side] + (this.tendency[this.note.side][this.note.partial] ?? 0); }
+  /** Nella prima misura ogni nota si suona due volte, nella verifica e nei controlli una sola. */
   get takesNeeded() {
-    if (this.isCheck) return 1;
     const [a, b] = this.takes;
+    if (this.control) return this.stage !== 'extra' && Math.abs(a - this.expectedControl) > TAKE_DISAGREEMENT ? 2 : 1;
+    if (this.isCheck) return 1;
     return this.takes.length >= 2 && Math.abs(a - b) > TAKE_DISAGREEMENT ? 3 : 2;
   }
 
@@ -70,6 +100,10 @@ export class Session {
     if (this.phase !== 'measure' || !Number.isFinite(cents)) return;
     this.takes.push(cents);
     if (this.takes.length < this.takesNeeded) return;
+    if (this.control) {
+      this.followDrift();
+      return;
+    }
     if (this.takes.length === 3) {
       const [a, b, c] = [...this.takes].sort((x, y) => x - y);
       // Due coppie plausibili ma discordi fra gli estremi sono ambigue.
@@ -83,62 +117,107 @@ export class Session {
     const { side, partial, weight, midi, press } = this.note;
     this.readings.push({ side, partial, weight, midi, press, cents: combineTakes(this.takes) });
     this.takes = [];
+    this.nextNote();
+  }
+
+  nextNote() {
     if (++this.noteIndex < this.notes.length) return;
-    if (this.retouch) {
-      this.finishRetouchCheck();
-      return;
-    }
-    this.advice = this.computeAdvice();
-    this.phase = 'advice';
+    if (this.stage === 'retouch') this.finishRetouchCheck();
+    else if (this.stage === 'extra') this.finishExtra();
+    else this.advise();
+  }
+
+  /** Solo per le note acute della mappa: chi non ci arriva le salta. */
+  skipNote() {
+    this.takes = [];
+    if (this.stage === 'extra' && !this.control) this.nextNote();
+  }
+
+  /** La nota di controllo dice di quanto è salito o sceso tutto lo strumento, da un lato e dall'altro. */
+  followDrift() {
+    const { side } = this.note;
+    const expected = this.expectedControl;
+    const [a, b = a] = this.takes;
+    // Due prese lontane fra loro: vale quella più vicina a quanto ci si aspettava.
+    const heard = Math.abs(a - b) <= TAKE_DISAGREEMENT ? (a + b) / 2 : [a, b].sort((x, y) => Math.abs(x - expected) - Math.abs(y - expected))[0];
+    const change = this.stage === 'extra' ? heard - expected : DRIFT_TRUST * (heard - expected);
+    this.shiftOpen(this.openResidual[side] + change, side);
+    this.takes = [];
+    this.control = false; // la nota di controllo esce dall'elenco: noteIndex resta a zero
+  }
+
+  /** Il calore e la generale spostano insieme tutti i lati. */
+  shiftOpen(open, side = 0) {
+    const change = open - this.openResidual[side];
+    this.openResidual = this.openResidual.map((o) => o + change);
+    this.drift += change;
   }
 
   /**
-   * Generale calante: i pistoni si accordano con lei, perché lo strumento scaldandosi salirà tutto insieme.
-   * Generale crescente a fine corsa: i pistoni possono compensare, quindi seguono l'intonatore.
+   * I pistoni si accordano con lo strumento a vuoto com'è adesso: la generale, che si ritocca a ogni prova, sposta tutto insieme.
+   * Solo se la generale resta crescente a fine corsa i pistoni possono compensare, quindi seguono il La.
    */
-  get reference() { return this.openResidual[0] < -TOLERANCE ? this.openResidual[0] : 0; }
+  get reference() { return this.blocked.main === 'stuck' ? 0 : this.openResidual[0]; }
 
-  /** Lo stesso vale per il lato Fa del corno doppio, se resta calante rispetto al lato Sib. */
-  referenceFor(side) {
-    const open = this.openResidual[side];
-    return side > 0 && open < this.reference - TOLERANCE ? open : this.reference;
-  }
+  /** Nel corno doppio i pistoni del lato Fa seguono il loro lato, con la stessa eccezione. */
+  referenceFor(side) { return side > 0 && this.blocked.fa !== 'stuck' ? this.openResidual[side] : this.reference; }
 
-  computeAdvice() {
-    const advice = this.judge();
-    if (advice.status === 'stuck' || advice.status === 'flat') this.blocked[advice.slideId] = advice.status;
-    else delete this.blocked[advice.slideId];
-    return advice;
+  /** Con la generale bloccata non si concede nulla: il compromesso lo cerca il ritocco. */
+  targetFor(slide) { return this.blocked.main === 'stuck' ? 0 : this.targets[slide.id] ?? 0; }
+
+  advise() {
+    const first = this.moves === 0;
+    this.advice = this.judge();
+    this.phase = 'advice';
+    const { status, slideId } = this.advice;
+    if (status === 'doubt') return;
+    if (status === 'stuck' || status === 'flat') this.blocked[slideId] = status;
+    else delete this.blocked[slideId];
+    this.record(first);
   }
 
   judge() {
     const { slide, readings } = this;
+    const final = this.stage === 'final';
     const position = this.positions[slide.id];
+    const target = slide.valve === null ? 0 : this.targetFor(slide);
     let error;
     if (slide.valve === null) {
       const open = weightedMean(readings.map((r) => ({ value: r.cents, weight: r.weight })));
-      this.openResidual[slide.side] = open;
-      this.tendency[slide.side] = Object.fromEntries(readings.map((r) => [r.partial, r.cents - open]));
+      if (final) this.shiftOpen(open);
+      else {
+        this.openResidual[slide.side] = open;
+        this.tendency[slide.side] = Object.fromEntries(readings.map((r) => [r.partial, r.cents - open]));
+      }
       error = slide.id === 'main' ? open : open - this.reference;
     } else {
       error = weightedMean(readings.map((r) => ({
-        value: r.cents - (this.tendency[slide.side][r.partial] ?? 0) - this.referenceFor(slide.side), weight: r.weight,
+        value: r.cents - (this.tendency[slide.side][r.partial] ?? 0) - this.referenceFor(slide.side) - target, weight: r.weight,
       })));
     }
 
+    const base = {
+      slideId: slide.id, error, target, readings: [...readings], from: position, to: position, long: false, drift: this.drift,
+    };
     if (this.pending) {
-      const expected = centsForPull(currentLength(this.lengthFor(slide), this.pending.before), slide.n, this.pending.mm, slide.legs);
-      this.response[slide.id] = learnResponse(expected, this.pending.before - error);
+      const { before, mm, trusted } = this.pending;
+      const expected = centsForPull(currentLength(this.lengthFor(slide), before), slide.n, mm, slide.legs);
+      const observed = before - error;
+      const ratio = observed / expected;
+      // Lo strumento è cambiato molto meno, o molto più, del previsto: di solito la pompa non è dove si crede.
+      if (!trusted && Math.abs(expected) >= DOUBT_FROM && (ratio < DOUBT_RATIO[0] || ratio > DOUBT_RATIO[1])) {
+        return { ...base, status: 'doubt', expected, observed };
+      }
+      this.response[slide.id] = learnResponse(expected, observed);
       this.pending = null;
     }
     this.residuals[slide.id] = error;
 
-    const base = { slideId: slide.id, error, readings: [...readings], from: position, to: position, long: false };
-    if (Math.abs(error) <= TOLERANCE) return { ...base, status: 'ok' };
+    if (Math.abs(error) <= (final ? FINAL_TOLERANCE : TOLERANCE)) return { ...base, status: 'ok' };
     if (error < 0 && position === 0) return { ...base, status: 'flat' };
     const limit = this.limits[slide.id] ?? Infinity;
     if (error > 0 && position >= limit) return { ...base, status: 'stuck' };
-    if (this.moves >= MAX_MOVES) return { ...base, status: 'limit' };
+    if (this.moves >= (final ? FINAL_MOVES : MAX_MOVES)) return { ...base, status: 'limit' };
 
     // Se questa pompa non è ancora stata mossa, vale quanto imparato dalla generale.
     const response = this.response[slide.id] ?? this.response.main ?? 1;
@@ -150,6 +229,26 @@ export class Session {
     return {
       ...base, to, status: 'move', capped: to < ideal, long: to > slide.longPull,
     };
+  }
+
+  /** Tiene da parte le note sentite e aggiorna la scheda della prova. */
+  record(first) {
+    const { stage, slide, advice } = this;
+    for (const r of advice.readings) {
+      if (stage === 'slides') this.measured[positionKey(r)] = { side: r.side, press: r.press, cents: r.cents - this.reference };
+    }
+    const mine = (row) => row.stage === stage && row.slide === slide.id;
+    if (first) {
+      const advised = advice.status === 'move' ? advice.to : null;
+      this.report = [...this.report.filter((row) => !mine(row)), ...advice.readings.map(({ midi, press, cents }) => ({
+        stage, slide: slide.id, midi, press, start: advice.from, advised, end: advice.from, before: cents, after: null,
+      }))];
+      return;
+    }
+    for (const row of this.report.filter(mine)) {
+      row.after = advice.readings.find((r) => r.midi === row.midi)?.cents ?? null;
+      row.end = this.positions[slide.id];
+    }
   }
 
   /** L'utente ha messo la pompa a `mm` dal tutto chiuso. */
@@ -171,6 +270,17 @@ export class Session {
     this.confirmMove(mm);
   }
 
+  /** Dopo un dubbio, l'utente ha rimisurato la pompa: le note già suonate restano valide. */
+  settleDoubt(mm = this.positions[this.slide.id]) {
+    if (this.advice?.status !== 'doubt') return;
+    const id = this.slide.id;
+    const start = this.positions[id] - this.pending.mm;
+    this.positions[id] = mm;
+    this.pending = mm === start ? null : { ...this.pending, mm: mm - start, trusted: true };
+    if (mm > this.limits[id]) delete this.limits[id];
+    this.advise();
+  }
+
   retryNote() {
     if (this.phase === 'retry') this.phase = 'measure';
   }
@@ -185,16 +295,47 @@ export class Session {
     this.startMeasure();
   }
 
+  /** Dopo una pausa lunga lo strumento è più freddo: le note già suonate non si possono mescolare con le nuove. */
+  resume(away = 0) {
+    this.retryNote();
+    this.takes = [];
+    if (this.phase !== 'measure' || away < COLD_AFTER) return;
+    const main = this.stage === 'final' || (this.stage === 'slides' && this.step === 0);
+    if (main) this.pending = null;
+    this.startMeasure();
+    this.control = !main;
+  }
+
   nextSlide() {
     this.moves = 0;
     this.pending = null;
     this.startMeasure();
-    if (this.step + 1 < this.slides.length) this.step++;
-    else if (this.needsRetouch) this.proposeRetouch();
-    else this.phase = 'done';
+    if (this.stage === 'final') this.phase = 'done';
+    else if (this.step + 1 < this.slides.length) {
+      if (this.step === 0) this.drift = 0;
+      this.step++;
+      this.control = true;
+    } else if (this.needsRetouch) this.proposeRetouch();
+    else this.finish();
   }
 
-  // --- Ritocco finale ---
+  /** Finite le pompe, lo strumento è caldo: si ripassa dalla generale, se si può ancora muovere. */
+  finish() {
+    if (this.slides.length === 1 || this.blocked.main === 'stuck') {
+      this.phase = 'done';
+      return;
+    }
+    this.stage = 'final';
+    this.moves = 0;
+    this.startMeasure();
+  }
+
+  finishExtra() {
+    for (const { side, partial, cents } of this.readings) this.tendency[side][partial] = cents - this.openResidual[side];
+    this.phase = 'done';
+  }
+
+  // --- Ritocco, se una pompa è bloccata ---
 
   /** Con la sola generale calante le alternative non servono: è tutto lo strumento a essere basso. */
   get needsRetouch() {
@@ -209,26 +350,34 @@ export class Session {
       a4,
       openErrors: this.openResidual.map((open) => open - reference),
       errors: Object.fromEntries(this.slides.filter((s) => s.id in this.residuals)
-        .map((s) => [s.id, this.residuals[s.id] + this.referenceFor(s.side) - reference])),
+        .map((s) => [s.id, this.residuals[s.id] + this.targetFor(s) + this.referenceFor(s.side) - reference])),
       tendency,
       response,
     });
+  }
+
+  /** Le posizioni consigliate, solo per gli armonici ascoltati: degli altri si sa la teoria, che non basta per dare consigli. */
+  fingerings(model) {
+    return chooseFingerings(this.instrument, model).filter(({ normal: { side, partial } }) => this.tendency[side][partial] !== undefined);
   }
 
   proposeRetouch() {
     const { instrument, positions, limits } = this;
     const model = this.measuredModel();
     const { moves } = findRetouch(instrument, model, { positions, limits });
-    const before = chooseFingerings(instrument, model);
-    const after = chooseFingerings(instrument, applyMoves(model, this.offsets(moves)));
+    const before = this.fingerings(model);
+    const after = this.fingerings(applyMoves(model, this.offsets(moves)));
+    if (!Object.keys(moves).length && !after.some((n) => n.pick)) {
+      this.finish();
+      return;
+    }
+    this.stage = 'retouch';
+    this.phase = 'retouch';
     this.retouch = {
-      stage: 'proposal', // proposal | fix
+      round: 'proposal', // proposal | fix
       model, moves, before, after,
-      measured: {},
       notes: [],
     };
-    this.phase = 'retouch';
-    if (!Object.keys(moves).length && !after.some((n) => n.pick)) this.phase = 'done';
   }
 
   offsets(moves) {
@@ -245,24 +394,28 @@ export class Session {
       if (moves[s.id] > this.limits[s.id]) delete this.limits[s.id];
     }
     const touched = ({ side, press }) => moved.some((s) => s.side === side && press.includes(s.valve));
-    for (const [key, reading] of Object.entries(retouch.measured)) if (touched(reading)) delete retouch.measured[key];
+    for (const [key, reading] of Object.entries(this.measured)) if (touched(reading)) delete this.measured[key];
 
     const probes = moved.map((s) => ({ ...targetNotes(instrument, s).at(-1), slideId: s.id }));
     const played = new Set(probes.map(positionKey));
-    const choices = chooseFingerings(instrument, retouch.model)
+    const choices = this.fingerings(retouch.model)
       .filter((n) => n.pick && !played.has(positionKey(n.pick)))
-      .filter((n) => retouch.stage === 'proposal' || touched(n.pick))
+      .filter((n) => retouch.round === 'proposal' || touched(n.pick))
       .sort((a, b) => Math.abs(b.normalError) - Math.abs(b.pickError) - Math.abs(a.normalError) + Math.abs(a.pickError))
       .slice(0, MAX_ALTERNATIVES_TO_PLAY)
       .map((n) => ({ ...n.pick, weight: 1, midi: n.midi, slideId: null }));
     retouch.notes = [...probes, ...choices];
-    if (retouch.notes.length) this.startMeasure();
-    else this.phase = 'done';
+    if (!retouch.notes.length) {
+      this.finish();
+      return;
+    }
+    this.startMeasure();
+    this.control = true;
   }
 
   /** L'utente preferisce lasciare le pompe dove sono. */
   declineRetouch() {
-    this.phase = 'done';
+    this.finish();
   }
 
   finishRetouchCheck() {
@@ -271,7 +424,7 @@ export class Session {
     let model = target;
     this.readings.forEach((r, i) => {
       const heard = r.cents - this.reference;
-      retouch.measured[positionKey(r)] = { side: r.side, press: r.press, cents: heard };
+      this.measured[positionKey(r)] = { side: r.side, press: r.press, cents: heard };
       const slide = this.slides.find((s) => s.id === retouch.notes[i].slideId);
       if (slide) model = learnLoop(model, slide.side, slide.valve, r.press, heard - target.tendency[r.side][r.partial]);
     });
@@ -288,34 +441,28 @@ export class Session {
       if (Math.abs(cents) > TOLERANCE && to !== here) fixes[slide.id] = to;
     }
     retouch.model = model;
-    this.phase = 'done';
-    if (retouch.stage === 'proposal' && Object.keys(fixes).length) {
-      retouch.stage = 'fix'; // una sola correzione
+    if (retouch.round === 'proposal' && Object.keys(fixes).length) {
+      retouch.round = 'fix'; // una sola correzione
       retouch.moves = fixes;
       retouch.notes = [];
       this.phase = 'retouch';
-    }
+    } else this.finish();
   }
 
+  /** Quello che si conserva. Un ritocco della generale o le note della mappa aggiornano solo la loro parte. */
   summary() {
-    const { retouch, instrument, reference } = this;
-    const model = retouch?.model ?? this.measuredModel();
+    const { a4, positions, response, tendency, openResidual, report } = this;
+    if (this.only === 'final') return { a4, positions, response, openResidual, report, residuals: { main: this.residuals.main } };
+    if (this.only === 'extra') return { tendency };
+    const model = this.retouch?.model ?? this.measuredModel();
     const residuals = { ...this.residuals };
-    let fingerings = null;
-    if (retouch) {
+    if (this.retouch) {
       for (const s of this.slides) {
-        if (s.valve !== null) residuals[s.id] = pressError(model, s.press, s.side) - this.referenceFor(s.side) + reference;
+        if (s.valve !== null) residuals[s.id] = pressError(model, s.press, s.side) - this.targetFor(s) - this.referenceFor(s.side) + this.reference;
       }
-      fingerings = chooseFingerings(instrument, model, retouch.measured)
-        .filter((n) => Math.abs(n.normalError) > OFF_PITCH);
     }
     return {
-      config: this.config,
-      a4: this.a4,
-      positions: { ...this.positions },
-      residuals,
-      combinations: combinationErrors(instrument, model),
-      fingerings,
+      config: this.config, a4, positions, residuals, tendency, openResidual, response, model, measured: this.measured, report,
     };
   }
 }

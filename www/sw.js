@@ -2,8 +2,8 @@
 const CACHE = 'intona';
 const FILES = [
   './', 'css/style.css', 'icon.svg', 'manifest.json',
-  ...['acoustics', 'app', 'audio', 'capture-worklet', 'drawings', 'fingerings', 'instruments', 'pitch', 'session',
-    'simulator', 'storage', 'texts', 'tracker'].map((name) => `js/${name}.js`),
+  ...['acoustics', 'app', 'audio', 'capture-worklet', 'drawings', 'fingerings', 'instruments', 'pitch', 'results', 'ruler',
+    'screens', 'session', 'simulator', 'storage', 'texts', 'tracker', 'tuner'].map((name) => `js/${name}.js`),
 ];
 
 self.addEventListener('install', (event) => {

@@ -5,6 +5,9 @@ export const SOUND_SPEED = 347000;
 
 export const TOLERANCE = 5; // cent
 
+/** Di quanto sale un ottone per ogni grado in più: misurati da 1,2 a 2,6 cent (Young 1946, citato in VERIFICA.md). */
+export const CENTS_PER_DEGREE = 2;
+
 export const midiToHz = (midi, a4) => a4 * 2 ** ((midi - 69) / 12);
 export const centsBetween = (hz, reference) => 1200 * Math.log2(hz / reference);
 

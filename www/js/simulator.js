@@ -12,11 +12,14 @@ export class VirtualInstrument {
    * response: quanto una pompa agisce rispetto alla teoria
    * jitter: variabilità del musicista, in cent
    * stops: fine corsa delle pompe, in mm
+   * drift: di quanti cent lo strumento sale scaldandosi; minutes: da quanto si sta suonando
    */
-  constructor(instrument, a4, { sharp = {}, response = 1, jitter = 1.5, stops = {}, random = Math.random } = {}) {
+  constructor(instrument, a4, { sharp = {}, response = 1, jitter = 1.5, stops = {}, drift = 0, random = Math.random } = {}) {
     this.response = response;
     this.jitter = jitter;
     this.stops = stops;
+    this.drift = drift;
+    this.minutes = 0;
     this.random = random;
     this.positions = {};
     this.master = instrument.master;
@@ -34,7 +37,10 @@ export class VirtualInstrument {
         const semitones = valve === 3 ? 3 : 12 * Math.log2(2 ** (n / 12) - rest);
         loops[valve] = ideal * (2 ** ((semitones * 100 - s[id]) / 1200) - 1);
       }
-      return { open: ideal * 2 ** (-s[own[0].id] / 1200), loops };
+      // I compensatori escono di fabbrica della misura giusta e nessuna pompa li cambia.
+      const part = (v) => 2 ** (instrument.drops[v] / 12) - 1;
+      const extras = Object.fromEntries(Object.keys(loops).map((v) => [v, ideal * part(v) * part(this.master ?? v)]));
+      return { open: ideal * 2 ** (-s[own[0].id] / 1200), loops, extras };
     });
   }
 
@@ -49,10 +55,11 @@ export class VirtualInstrument {
     let length = open;
     for (const v of press) length += loops[v];
     if (this.master && press.includes(this.master)) {
-      for (const v of press) if (v !== this.master) length += (loops[v] * loops[this.master]) / open;
+      for (const v of press) if (v !== this.master) length += this.sides[side].extras[v];
     }
     const wobble = (this.random() + this.random() - 1) * this.jitter;
-    return ((partial * SOUND_SPEED) / (2 * length)) * 2 ** ((PARTIALS[partial] + wobble) / 1200);
+    const warmth = this.drift * (1 - Math.exp(-this.minutes / 7));
+    return ((partial * SOUND_SPEED) / (2 * length)) * 2 ** ((PARTIALS[partial] + wobble + warmth) / 1200);
   }
 }
 

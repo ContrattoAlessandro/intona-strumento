@@ -4,8 +4,19 @@
 /** Semitoni sopra la fondamentale per ogni armonico che usiamo. */
 export const PARTIAL_SEMITONES = { 2: 12, 3: 19, 4: 24, 5: 28, 6: 31, 8: 36, 9: 38, 10: 40, 12: 43 };
 
+/** Quanto un armonico puro si scosta dal temperamento equabile, in cent: il 3° cresce di 2, il 5° cala di 14. */
+export const naturalOffset = (partial) => 1200 * Math.log2(partial) - 100 * PARTIAL_SEMITONES[partial];
+
 /** Di quanti semitoni abbassa ogni pistone. Il 5° e il 6° sono più lunghi: servono insieme al 4°. */
 const VALVE_SEMITONES = { 1: 2, 2: 1, 3: 3, 4: 5, 5: 2, 6: 1 };
+
+/** Come riconoscere la pompa di un pistone. */
+const VALVE_HINTS = {
+  1: 'È la curva che si sfila sul tubo del 1°.',
+  2: 'È la più corta fra quelle dei WORDS.',
+  3: 'È la più lunga fra quelle dei primi tre WORDS.',
+  4: 'È la più lunga di tutte.',
+};
 
 /** Per ogni pistone, nell'ordine in cui si regolano: [pistone, semitoni abbassati, pistoni da premere]. */
 const VALVE_SLIDES = [[2, 1, [2]], [1, 2, [1]], [3, 4, [2, 3]], [4, 5, [4]], [5, 7, [4, 5]], [6, 6, [4, 6]]];
@@ -178,6 +189,7 @@ export const FAMILIES = {
 
 // --- Scelte possibili ---
 
+const size = ({ valves = 0, master }) => valves + (master ? 0.5 : 0);
 const has = (list, value) => list.map(String).includes(String(value));
 
 /** Le opzioni valide per una scelta, con la scelta stessa corretta se contiene combinazioni che non esistono. */
@@ -196,8 +208,8 @@ export function optionsFor(config) {
     config: { family: config.family, key: keyId, build, action, reading },
     keyLabel: family.keyLabel ?? 'Taglio',
     keys: Object.entries(family.keys).map(([id, k]) => ({ id, label: k.label })),
-    // La prima è la predefinita, ma si mostrano in ordine di numero di pistoni.
-    builds: [...builds].sort((a, b) => (BUILDS[a].valves ?? 0) - (BUILDS[b].valves ?? 0)).map((id) => ({ id, label: BUILDS[id].label })),
+    // La prima è la predefinita, ma si mostrano in ordine di numero di pistoni, con i compensati dopo gli altri.
+    builds: [...builds].sort((a, b) => size(BUILDS[a]) - size(BUILDS[b])).map((id) => ({ id, label: BUILDS[id].label })),
     actions: actions.map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) })),
     readings,
   };
@@ -304,6 +316,7 @@ function assemble(request) {
           name: `Pompa del ${valve}° ${word}${where}`,
           short: key.double ? `${s ? 'Fa' : 'Sib'} ${valve}°` : `${valve}°`,
           n, press, notes: (valve > 4 ? side.notes.low : side.notes.valve),
+          hint: VALVE_HINTS[valve]?.replace('WORDS', words),
         }, s, pulls[valve]));
       }
     });
@@ -313,7 +326,6 @@ function assemble(request) {
   const several = (key.builds ?? family.builds).length > 1 || (key.actions ?? family.actions ?? []).length > 1;
   const detail = model.detail ?? `${model.valves} ${words}${model.master ? ' compensato' : ''}`;
   const [low, high] = family.horn ? [48, key.fundamental === 29 ? 72 : 77] : (key.range ?? family.range).map((p) => p + key.fundamental);
-  const all = [[1, 2], [1, 3], [1, 2, 3]];
   return {
     id: variantId(config),
     config,
@@ -334,8 +346,6 @@ function assemble(request) {
     live: family.live ?? 'primo',
     range: [low, high],
     partials: family.horn ? [2, 3, 4, 5, 6, 8, 9, 10, 12] : [2, 3, 4, 5, 6, 8],
-    // Combinazioni da segnalare nel riepilogo. Sul lato Sib del corno doppio il 3° si usa solo con il 2°.
-    combos: coulisse ? [] : sides.flatMap((_, side) => (key.double && side === 0 ? [[1, 2]] : all).map((press) => ({ side, press }))),
     reading: readings.find((r) => r.id === config.reading),
   };
 }
@@ -348,6 +358,17 @@ export function targetNotes(instrument, slide) {
     press: slide.press,
     midi: instrument.sides[slide.side].fundamental + PARTIAL_SEMITONES[partial] - slide.n,
   }));
+}
+
+/** Una nota a vuoto: nessun pistone, solo l'armonico. */
+export const openNote = (instrument, side, partial) => ({
+  side, partial, weight: 1, press: [], midi: instrument.sides[side].fundamental + PARTIAL_SEMITONES[partial],
+});
+
+/** La nota a vuoto più importante di un lato: riascoltandola si capisce se intanto lo strumento si è scaldato. */
+export function controlNote(instrument, side = 0) {
+  const [partial] = instrument.sides[side].notes.open.reduce((a, b) => (b[1] > a[1] ? b : a));
+  return openNote(instrument, side, partial);
 }
 
 // --- Nomi delle note ---

@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { FAMILIES, defaultConfig, optionsFor, resolveInstrument } from '../www/js/instruments.js';
 
 /** Generatore casuale ripetibile. */
@@ -36,4 +37,26 @@ export function allConfigs() {
     }
   }
   return list;
+}
+
+/**
+ * Percorre una sessione fino in fondo. hear(nota): i cent sentiti. moved(sessione): dopo ogni passo, per spostare le pompe.
+ * @returns i consigli ricevuti, in ordine
+ */
+export function walk(session, hear, { moved = () => {}, move = (s) => s.confirmMove(), doubt = (s) => s.settleDoubt() } = {}) {
+  const log = [];
+  for (let guard = 0; session.phase !== 'done'; guard++) {
+    assert.ok(guard < 600, 'il percorso non finisce');
+    if (session.phase === 'measure') session.addTake(hear(session.note));
+    else if (session.phase === 'retry') session.retryNote();
+    else if (session.phase === 'retouch') session.acceptRetouch();
+    else {
+      log.push({ ...session.advice, stage: session.stage, moves: session.moves });
+      if (session.advice.status === 'move') move(session);
+      else if (session.advice.status === 'doubt') doubt(session);
+      else session.nextSlide();
+    }
+    moved(session);
+  }
+  return log;
 }

@@ -47,11 +47,22 @@ function vertex(y, i) {
 }
 
 /**
+ * Se in sala suona anche qualcun altro, o se il microfono taglia i bassi, il primo picco può essere un'ottava o una quinta più in là.
+ * Il picco vicino alla nota attesa vince solo se è più credibile: una nota sbagliata davvero non ne ha uno lì, o non migliore.
+ */
+function preferExpected(first, peaks, top, lag) {
+  const near = peaks.find((p) => Math.abs(1200 * Math.log2(p.x / lag)) < 90);
+  if (!near) return first;
+  return (near.x < first.x ? near.y >= 0.75 * top : near.y >= first.y + 0.04) ? near : first;
+}
+
+/**
  * @param {Float32Array} input circa 170 ms di suono
  * @param {boolean} high si aspetta una nota acuta
+ * @param {number|null} expected altezza della nota da suonare, in hertz
  * @returns {{hz:number|null, clarity:number, rms:number}}
  */
-export function detectPitch(input, sampleRate, high = false) {
+export function detectPitch(input, sampleRate, high = false, expected = null) {
   let power = 0;
   for (let i = 0; i < input.length; i++) power += input[i] * input[i];
   const rms = Math.sqrt(power / input.length);
@@ -93,7 +104,8 @@ export function detectPitch(input, sampleRate, high = false) {
   if (!peaks.length) return none;
 
   const top = Math.max(...peaks.map((p) => p.y));
-  const first = peaks.find((p) => p.y >= 0.9 * top);
+  let first = peaks.find((p) => p.y >= 0.9 * top);
+  if (expected) first = preferExpected(first, peaks, top, rate / expected);
   if (rate / first.x > MAX_HZ * 1.1) return none;
 
   // Rilegge il periodo su più cicli: l'errore si divide per il numero di cicli.

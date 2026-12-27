@@ -6,6 +6,8 @@ const HOLD = 2.0; // secondi stabili richiesti
 const GAP = 0.2; // interruzione tollerata
 const LOW = -65; // oltre questi cent è un'altra nota
 const HIGH = 80;
+const FADE = 0.25; // la nota è finita quando scende a un quarto (12 dB), anche se la sala continua a risuonare
+const NOISE = 4; // volte la soglia: c'è suono, ma non una nota
 
 const quantile = (sorted, q) => sorted[Math.round((sorted.length - 1) * q)];
 export function median(values) {
@@ -15,11 +17,13 @@ export function median(values) {
 }
 
 export class NoteTracker {
-  constructor({ midi, a4, needRelease = false }) {
+  /** needRelease: dopo una presa aspetta che la nota finisca. level: quanto era forte quella nota. */
+  constructor({ midi, a4, needRelease = false, level = 0 }) {
     this.reference = midiToHz(midi, a4);
     this.a4 = a4;
-    this.needRelease = needRelease; // dopo una presa, aspetta che la nota finisca
+    this.needRelease = needRelease;
     this.floor = 0.0015;
+    this.faded = Math.max(this.floor, level * FADE);
     this.reset();
   }
 
@@ -30,12 +34,12 @@ export class NoteTracker {
     this.wrong = [];
   }
 
-  /** @returns {{state:'silence'|'release'|'attack'|'hold'|'unstable'|'wrong'|'done'}} */
+  /** @returns {{state:'silence'|'release'|'attack'|'hold'|'unstable'|'wrong'|'done', noisy?:boolean}} */
   push({ hz, clarity, rms, time }) {
     const sounding = Number.isFinite(hz) && hz > 0 && clarity > 0.85 && rms > this.floor;
 
     if (this.needRelease) {
-      if (sounding) this.quietSince = null;
+      if (sounding && rms > this.faded) this.quietSince = null;
       else this.quietSince ??= time;
       if (this.quietSince != null && time - this.quietSince >= 0.25) this.needRelease = false;
       return { state: 'release' };
@@ -44,7 +48,7 @@ export class NoteTracker {
     if (!sounding) {
       if (this.lastGood !== null && time - this.lastGood < GAP) return this.status(this.lastGood, false);
       this.reset();
-      return { state: 'silence' };
+      return { state: 'silence', noisy: rms > this.floor * NOISE };
     }
 
     const cents = centsBetween(hz, this.reference);
@@ -64,7 +68,7 @@ export class NoteTracker {
     this.wrong = [];
     this.start ??= time;
     this.lastGood = time;
-    if (time - this.start >= ATTACK) this.frames.push({ time, cents });
+    if (time - this.start >= ATTACK) this.frames.push({ time, cents, rms });
     this.frames = this.frames.filter((f) => time - f.time <= HOLD + 0.05);
     return this.status(time);
   }
@@ -83,6 +87,6 @@ export class NoteTracker {
     if (values.length < 12 || quantile(sorted, 0.9) - quantile(sorted, 0.1) > 30 || drift > 7) {
       return { state: 'unstable', progress: 0.9 };
     }
-    return { state: 'done', cents: median(values), progress: 1 };
+    return { state: 'done', cents: median(values), level: median(this.frames.map((f) => f.rms)), progress: 1 };
   }
 }

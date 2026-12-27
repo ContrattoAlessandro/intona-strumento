@@ -21,6 +21,7 @@ export class Listener {
   constructor({ simulated = false } = {}) {
     this.simulated = simulated;
     this.high = false; // la nota attesa è acuta
+    this.expected = null; // la sua altezza in hertz, se si sa quale nota arriverà
     this.onFrame = null;
     this.onLost = null;
   }
@@ -71,7 +72,7 @@ export class Listener {
         ring.set(samples, keep);
         filled = Math.min(ring.length, filled + samples.length);
         if (filled < ring.length) return;
-        this.onFrame({ ...detectPitch(ring, context.sampleRate, this.high), time });
+        this.onFrame({ ...detectPitch(ring, context.sampleRate, this.high, this.expected), time });
       };
       await running(context);
     } catch (error) {

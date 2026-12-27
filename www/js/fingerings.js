@@ -1,15 +1,17 @@
 // Posizioni alternative e ritocco delle pompe quando una è a fine corsa. Solo funzioni pure.
 // Una posizione è { side, partial, press }: lato del corno doppio (altrimenti 0), armonico, pistoni premuti.
 // Le altezze sono numeri MIDI di suoni reali.
-import { PARTIAL_SEMITONES } from './instruments.js';
+import { PARTIAL_SEMITONES, naturalOffset, openNote } from './instruments.js';
 import { openLength } from './acoustics.js';
 
 export const OFF_PITCH = 10; // oltre questi cent la posizione normale va aiutata
-export const WORTH_IT = 8; // miglioramento minimo per consigliare un'alternativa
+const WORTH_IT = 8; // miglioramento minimo per consigliare un'alternativa
 const MIN_MOVE = 3; // mm: sotto non vale la pena muovere una pompa (meno sugli strumenti corti)
 const ALTERNATIVE_COST = 36; // cent²: a parità di risultato vince la posizione normale
 const MOVE_COST = 60; // cent²: ogni pompa da muovere deve guadagnarsi il disturbo
 const BROKEN_COST = 1e4; // una nota intonata non deve rovinarsi
+const GIVE_UP = 4; // cent: quanto si può abbassare un pistone singolo per aiutare le combinazioni
+const GIVE_UP_THIRD = 10; // con tre pistoni il 3° serve a 1+3 e 1+2+3, che si usano più di 2+3
 
 const semitones = (drops, press) => press.reduce((sum, v) => sum + drops[v], 0);
 export const pressKey = (press) => press.join('+') || '0';
@@ -47,20 +49,27 @@ export function alternatives(instrument, midi) {
   return list;
 }
 
-/** Tubo percorso dall'aria. Con "master" premuto ripassa nei compensatori degli altri pistoni. */
-function tubeLength(open, loops, press, master) {
+/**
+ * Tubo percorso dall'aria. Con "master" premuto ripassa nei compensatori degli altri pistoni:
+ * sono tubi fissi, che le pompe non allungano.
+ */
+function tubeLength({ open, loops, extras }, press, master) {
   let length = open;
   for (const v of press) length += loops[v];
-  if (master && press.includes(master)) {
-    for (const v of press) if (v !== master) length += (loops[v] * loops[master]) / open;
-  }
+  if (master && press.includes(master)) for (const v of press) length += extras[v];
   return length;
 }
 
 /** Quanto è lungo il tubo di un pistone, se con `press` la lunghezza totale è `total`. */
-function solveLoop({ open, loops }, master, valve, press, total) {
-  const at = (x) => tubeLength(open, { ...loops, [valve]: x }, press, master);
-  return (total - at(0)) / (at(1) - at(0));
+const solveLoop = (side, master, valve, press, total) => total
+  - tubeLength({ ...side, loops: { ...side.loops, [valve]: 0 } }, press, master);
+
+/** Gli armonici non misurati somigliano a quello con cui sono in ottava, altrimenti seguono la serie naturale. */
+export function fullTendency(t = {}) {
+  const like = (partial, twin) => t[partial] ?? t[twin] ?? naturalOffset(partial);
+  return {
+    2: like(2), 3: like(3, 6), 4: like(4), 5: like(5), 6: like(6, 3), 8: like(8, 4), 9: like(9), 10: like(10, 5), 12: like(12, 6),
+  };
 }
 
 /**
@@ -69,10 +78,13 @@ function solveLoop({ open, loops }, master, valve, press, total) {
  */
 export function buildModel(instrument, { a4, openErrors = [], errors = {}, tendency = [], response = {} }) {
   const { drops, master } = instrument;
-  const sides = instrument.sides.map(({ fundamental }, side) => {
+  const sides = instrument.sides.map(({ fundamental, valves }, side) => {
     const length = openLength(fundamental, a4);
     const tube = (n, error) => length * 2 ** ((n * 100 - error) / 1200);
-    const result = { length, open: tube(0, openErrors[side] ?? 0), loops: {} };
+    const part = (v) => 2 ** (drops[v] / 12) - 1;
+    // Il compensatore aggiunge al tubo del pistone la stessa proporzione che "master" aggiunge a tutto lo strumento.
+    const extras = master ? Object.fromEntries(valves.map((v) => [v, v === master ? 0 : length * part(v) * part(master)])) : {};
+    const result = { length, open: tube(0, openErrors[side] ?? 0), loops: {}, extras };
     for (const s of instrument.slides) {
       if (s.side !== side || s.valve === null) continue;
       result.loops[s.valve] = solveLoop(result, master, s.valve, s.press, tube(s.n, errors[s.id] ?? 0));
@@ -82,14 +94,7 @@ export function buildModel(instrument, { a4, openErrors = [], errors = {}, tende
   return {
     sides, drops, master,
     loopOf: Object.fromEntries(instrument.slides.filter((s) => s.valve !== null).map((s) => [s.id, [s.side, s.valve]])),
-    // Gli armonici non misurati somigliano a quelli vicini; per il 5° e il 10° vale la teoria.
-    tendency: instrument.sides.map((_, side) => {
-      const t = tendency[side] ?? {};
-      const four = t[4] ?? 0;
-      const three = t[3] ?? t[6] ?? 0;
-      const six = t[6] ?? three;
-      return { 2: t[2] ?? 0, 3: three, 4: four, 5: -14, 6: six, 8: t[8] ?? four, 9: three, 10: -14, 12: six };
-    }),
+    tendency: instrument.sides.map((_, side) => fullTendency(tendency[side])),
     response: Object.fromEntries(instrument.slides.map((s) => [s.id, response[s.id] ?? response.main ?? 1])),
   };
 }
@@ -110,11 +115,9 @@ export function applyMoves(model, moves) {
 
 /** Errore in cent di una combinazione, senza la tendenza dell'armonico. */
 export function pressError(model, press, side = 0) {
-  const { length, open, loops } = model.sides[side];
-  return semitones(model.drops, press) * 100 - 1200 * Math.log2(tubeLength(open, loops, press, model.master) / length);
+  const tubes = model.sides[side];
+  return semitones(model.drops, press) * 100 - 1200 * Math.log2(tubeLength(tubes, press, model.master) / tubes.length);
 }
-
-export const noteError = (model, { side = 0, partial, press }) => pressError(model, press, side) + model.tendency[side][partial];
 
 /** Corregge il tubo di un pistone in base all'errore misurato con `press`. */
 export function learnLoop(model, side, valve, press, error) {
@@ -124,18 +127,64 @@ export function learnLoop(model, side, valve, press, error) {
 }
 
 /**
- * Errore previsto delle combinazioni da tenere d'occhio. I tubi dei pistoni si sommano,
- * ma servirebbero più lunghi: perciò le combinazioni crescono.
+ * Bersagli in cent per le pompe dei pistoni, rispetto allo strumento a vuoto.
+ * Due tubi sommati restano un po' corti, perciò le combinazioni crescono: 1+2 di circa 11 cent. Tenendo i pistoni
+ * singoli appena calanti, dentro la tolleranza, lo scarto si divide fra tutte le note che usano quelle pompe.
+ * @returns {Object<string, number>} per id della pompa; chi manca punta a zero
  */
-export function combinationErrors(instrument, model) {
-  return instrument.combos.map(({ side, press }) => {
-    const instead = instrument.valves < 4 || !press.includes(3) ? null : press.includes(2) ? [2, 4] : [4];
-    return {
-      side, press, instead,
-      cents: pressError(model, press, side),
-      ...(instead && { insteadCents: pressError(model, instead, side) }),
-    };
-  });
+export function compromise(instrument) {
+  const slides = instrument.coulisse ? [] : instrument.slides.filter((s) => s.valve !== null && s.valve <= 4);
+  const uses = new Map(); // quante note del registro usano ogni combinazione
+  const [low, high] = instrument.range;
+  for (let midi = low; midi <= high; midi++) {
+    const { side, press } = normalFingering(instrument, midi);
+    // Con l'anello 1+3 e 1+2+3 si correggono mentre si suona: non devono pesare sulle altre note.
+    if (!press.length || (instrument.live === 'anello' && press.includes(1) && press.includes(3))) continue;
+    const key = `${side}:${pressKey(press)}`;
+    uses.set(key, { side, press, count: (uses.get(key)?.count ?? 0) + 1 });
+  }
+  const perfect = buildModel(instrument, { a4: 440 });
+  const limit = (s) => (s.valve === 3 && instrument.valves === 3 && !instrument.master && instrument.live === 'primo' ? GIVE_UP_THIRD : GIVE_UP);
+  const cost = (moves) => {
+    const model = applyMoves(perfect, moves);
+    let total = 0;
+    for (const { side, press, count } of uses.values()) total += count * pressError(model, press, side) ** 2;
+    for (const s of slides) total += 1e3 * Math.max(0, Math.abs(pressError(model, s.press, s.side)) - limit(s)) ** 2;
+    return total;
+  };
+  let moves = Object.fromEntries(slides.map((s) => [s.id, 0]));
+  let best = cost(moves);
+  for (let step = 16; step > 0.05; step /= 2) {
+    for (let improved = true; improved;) {
+      improved = false;
+      for (const { id } of slides) {
+        for (const d of [step, -step]) {
+          const next = { ...moves, [id]: moves[id] + d };
+          const c = cost(next);
+          if (c < best - 1e-9) {
+            moves = next;
+            best = c;
+            improved = true;
+          }
+        }
+      }
+    }
+  }
+  const model = applyMoves(perfect, moves);
+  return Object.fromEntries(slides.map((s) => [s.id, Math.round(pressError(model, s.press, s.side))])
+    .filter(([, cents]) => Math.abs(cents) >= 2)); // sotto i 2 cent non vale la pena spiegarlo
+}
+
+/** Le note a vuoto mai ascoltate, fino all'8° armonico, che servono a completare la mappa dell'intonazione. */
+export function extraNotes(instrument) {
+  const list = new Map();
+  if (instrument.coulisse) return [];
+  for (let midi = instrument.range[0]; midi <= instrument.range[1]; midi++) {
+    const { side, partial } = normalFingering(instrument, midi);
+    const heard = instrument.sides[side].notes.open.some(([p]) => p === partial);
+    if (!heard && partial <= 8) list.set(`${side}:${partial}`, openNote(instrument, side, partial));
+  }
+  return [...list.values()];
 }
 
 /** Le alternative scomode (armonici alti, molti pistoni) devono essere un po' più intonate. */

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { centsForPull, learnResponse, openLength, pullForCents } from '../www/js/acoustics.js';
 import { noteInfo, targetNotes } from '../www/js/instruments.js';
+import { liveTip } from '../www/js/texts.js';
 import { variant } from './helpers.mjs';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg ?? ''} ${a} invece di ${b}`);
@@ -37,11 +38,14 @@ test('risposta della pompa: prudente e limitata', () => {
   near(learnResponse(20, 16), 0.84, 0.01);
 });
 
-test('il consiglio evita alternative peggiori, anche quando sono calanti', async () => {
-  const { liveTip } = await import('../www/js/texts.js');
-  const combo = { press: [1, 3], cents: 18, instead: [4] };
-  const tip = insteadCents => liveTip(variant('euphonium'), 440, { ...combo, insteadCents }, 5);
-  assert.doesNotMatch(tip(-24), /Prova 4/);
-  assert.doesNotMatch(tip(22), /Prova 4/);
-  assert.match(tip(-2), /Prova 4/);
+test('aiutare una nota mentre si suona: anello, mano o labbra', () => {
+  const tromba = variant('tromba');
+  // 18 cent su 1+3 di una tromba in Sib a 442: 1481 mm di tubo a vuoto, 1977 con cinque semitoni, un centesimo diviso due bracci.
+  assert.match(liveTip(tromba, 442, { press: [1, 3], error: 18 }), /anello del 3° di circa 10 mm/);
+  assert.match(liveTip(tromba, 442, { press: [1, 2], error: 11 }), /leva del 1° di circa 6 mm/);
+  assert.match(liveTip(tromba, 442, { press: [1, 2, 3], error: 60 }), /più che puoi/);
+  assert.match(liveTip(tromba, 442, { press: [2], error: 12 }), /^abbassala con le labbra$/);
+  assert.match(liveTip(tromba, 442, { press: [1, 3], error: -12 }), /^alzala con le labbra$/);
+  assert.match(liveTip(variant('corno'), 442, { press: [], error: 14 }), /mano nella campana/);
+  assert.match(liveTip(variant('euphonium'), 442, { press: [1, 3], error: 14 }), /labbra/);
 });

@@ -69,3 +69,20 @@ test('un’interruzione dei campioni non vale come tenuta', () => {
   run(tracker, 1.8, () => 0);
   assert.notEqual(run(tracker, 1.2, () => 0, 2.2).state, 'done');
 });
+
+test('in una sala che risuona la nota è finita quando cala di 12 dB', () => {
+  const tail = (level) => {
+    const tracker = make({ needRelease: true, level });
+    for (let t = 0; t < 0.6; t += DT) tracker.push({ hz: midiToHz(58, 442), clarity: 0.97, rms: 0.01, time: t });
+    return tracker.needRelease;
+  };
+  assert.equal(tail(0.1), false, 'coda del riverbero');
+  assert.equal(tail(0.02), true, 'la nota continua, solo più piano');
+});
+
+test('la presa dice quanto era forte, il rumore non è silenzio', () => {
+  assert.ok(Math.abs(run(make(), 4, () => 0).level - 0.05) < 1e-9);
+  const tracker = make();
+  assert.equal(tracker.push({ hz: null, clarity: 0.3, rms: 0.02, time: 0 }).noisy, true);
+  assert.equal(tracker.push({ hz: null, clarity: 0.3, rms: 0.002, time: 0.1 }).noisy, false);
+});

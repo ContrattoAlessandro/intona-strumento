@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  alternatives, applyMoves, buildModel, chooseFingerings, combinationErrors, findRetouch, noteError, normalFingering, pressError, pressKey,
+  alternatives, applyMoves, buildModel, chooseFingerings, compromise, extraNotes, findRetouch, fullTendency, normalFingering,
+  pressError, pressKey,
 } from '../www/js/fingerings.js';
 import { noteInfo, resolveInstrument } from '../www/js/instruments.js';
 import { Session } from '../www/js/session.js';
@@ -43,25 +44,59 @@ const base = (instrument, errors = {}) => buildModel(instrument, { a4: 442, erro
 const tuba = variant('tuba', { build: '4' });
 
 test('il sistema compensato corregge 2+4', () => {
-  const note = { partial: 3, press: [2, 4] };
-  assert.ok(Math.abs(noteError(base(euphonium(4)), note)) < 1);
-  assert.ok(noteError(base(tuba), note) > 20);
+  assert.ok(Math.abs(pressError(base(euphonium(4)), [2, 4])) < 1e-6);
+  assert.ok(pressError(base(tuba), [2, 4]) > 20);
 });
 
 test('tre pistoni compensati: 1+3 e 1+2+3 quasi perfetti', () => {
-  const errors = (build) => combinationErrors(variant('baritono', { build }), base(variant('baritono', { build }))).map((c) => c.cents);
-  assert.ok(errors('3')[2] > 35);
-  assert.ok(errors('3c').slice(1).every((c) => Math.abs(c) < 12), errors('3c').join());
+  const errors = (build) => [[1, 3], [1, 2, 3]].map((press) => pressError(base(variant('baritono', { build })), press));
+  assert.ok(errors('3')[1] > 35);
+  assert.ok(errors('3c').every((c) => Math.abs(c) < 12), errors('3c').join());
 });
 
 test('combinazioni con pistoni singoli perfetti', () => {
   const near = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `${a} invece di ${b}`);
-  const [a, b, c] = combinationErrors(tuba, base(tuba));
-  near(a.cents, 10.5, 1); near(b.cents, 15.4, 1.5); near(c.cents, 39, 2);
-  near(b.insteadCents, 0, 1e-6);
-  near(c.insteadCents, 24, 2);
-  const three = variant('tuba', { build: '3' });
-  assert.ok(combinationErrors(three, base(three)).every((x) => !x.instead));
+  const cents = (press) => pressError(base(tuba), press);
+  near(cents([1, 2]), 10.5, 1); near(cents([1, 3]), 15.4, 1.5); near(cents([1, 2, 3]), 39, 2);
+  near(cents([4]), 0, 1e-6);
+  near(cents([2, 4]), 24, 2);
+});
+
+test('le pompe non allungano i compensatori, che sono tubi fissi', () => {
+  const instrument = euphonium(4);
+  const pulled = applyMoves(base(instrument), { v1: 10 }).sides[0];
+  assert.deepEqual(pulled.extras, base(instrument).sides[0].extras);
+  // 20 mm di tubo in più, non 20 più la parte del compensatore: 1+4 scende come 1, un po' meno in cent.
+  const drop = (press) => pressError(base(instrument), press) - pressError(applyMoves(base(instrument), { v1: 10 }), press);
+  const expected = 1200 * Math.log2(1 + 20 / (pulled.length * 2 ** (7 / 12)));
+  assert.ok(Math.abs(drop([1, 4]) - expected) < 1e-6);
+  assert.ok(drop([1, 4]) < drop([1]));
+});
+
+test('armonici non misurati: serie naturale, o quello in ottava se è stato sentito', () => {
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 0.1, `${a} invece di ${b}`);
+  const none = fullTendency();
+  near(none[2], 0); near(none[3], 2); near(none[5], -13.7); near(none[6], 2); near(none[9], 3.9); near(none[10], -13.7);
+  const some = fullTendency({ 3: 7, 5: -20 });
+  assert.deepEqual([some[6], some[12], some[10]], [7, none[12], -20]);
+});
+
+test('compromesso: aiuta le combinazioni senza sacrificare le note buone', () => {
+  assert.deepEqual(compromise(euphonium(4)), { v2: -3, v1: -4 });
+  assert.equal(compromise(euphonium(3)).v3, -10, 'con tre pistoni il 3° va lungo, per 1+3 e 1+2+3');
+  assert.equal(compromise(variant('tromba')).v3, undefined, 'con l’anello 1+3 si corregge suonando');
+  assert.deepEqual(compromise(variant('trombone', { build: 'fa' })), {});
+  for (const instrument of [euphonium(4), euphonium(3), tuba, variant('corno', { key: 'doppio' })]) {
+    for (const cents of Object.values(compromise(instrument))) assert.ok(cents < 0 && cents >= -10);
+  }
+});
+
+test('note acute da ascoltare per la mappa', () => {
+  const names = (instrument) => extraNotes(instrument).map((n) => noteInfo(n.midi).name + noteInfo(n.midi).octave);
+  assert.deepEqual(names(euphonium(4)), ['Re4', 'Fa4']);
+  assert.deepEqual(names(tuba), ['Re3']);
+  assert.deepEqual(names(variant('tromba')), ['Re5', 'Fa5', 'Sib5']);
+  assert.deepEqual(names(variant('trombone', { build: 'fa' })), []);
 });
 
 test('5° e 6° cilindro: giusti insieme al 4°, lunghi da soli', () => {
@@ -131,6 +166,9 @@ test('applyMoves allunga solo i tubi delle pompe mosse', () => {
 
 // --- Percorso completo con una pompa a fine corsa ---
 
+/** Come stanno le note con le posizioni consigliate: solo quelle oltre 10 cent. */
+const advised = (s, result) => chooseFingerings(s.instrument, result.model, result.measured).filter((n) => Math.abs(n.normalError) > 10);
+
 function play(config, virtual, { decline = false } = {}) {
   let s = new Session(config);
   const v = new VirtualInstrument(resolveInstrument(config.config), config.a4, virtual);
@@ -142,8 +180,8 @@ function play(config, virtual, { decline = false } = {}) {
     if (guard % 7 === 0) s = Session.restore(JSON.parse(JSON.stringify(s))); // interruzione e ripresa
     if (s.phase === 'measure') {
       const { side, partial, press, midi } = s.note;
+      if (s.stage === 'retouch' && !s.control) log.played++;
       s.addTake(centsBetween(v.frequency(partial, press, side), midiToHz(midi, s.a4)));
-      if (s.retouch) log.played++;
     } else if (s.phase === 'advice') {
       const a = s.advice;
       log.statuses[a.slideId] = a.status;
@@ -160,7 +198,8 @@ function play(config, virtual, { decline = false } = {}) {
     v.positions = { ...s.positions };
   }
   v.jitter = 0;
-  return { s, v, log, result: s.summary() };
+  const result = s.summary();
+  return { s, v, log, result, fingerings: advised(s, result) };
 }
 
 /** Errori veri, sullo strumento virtuale, di tutte le note con le posizioni date. */
@@ -204,11 +243,12 @@ for (const config of [...setups, ...others]) {
         sharp[id] += 15;
         const size = (2 ** ((34 - instrument.fundamentalMidi) / 12)) * (3 - instrument.slides.find((x) => x.id === id).legs);
         const stops = { [id]: Math.round((3 + 5 * random()) * size) };
-        const { s, v, log, result } = play(config, { sharp, stops, jitter: 2, response: 0.8 + 0.4 * random(), random });
+        const { s, v, log, fingerings } = play(config, { sharp, stops, jitter: 2, response: 0.8 + 0.4 * random(), random });
         if (!log.before) continue;
         count++;
         const before = rms(trueErrors(s, v, log.before));
-        const after = rms(trueErrors(s, v, s.positions, result.fingerings));
+        // La generale si ripassa dopo: qui conta solo che cosa guadagna il ritocco.
+        const after = rms(trueErrors(s, v, { ...s.positions, main: log.before.main }, fingerings));
         gain += before - after;
         worst = Math.max(worst, after - before);
         assert.ok(log.retouches <= 2);
@@ -224,15 +264,12 @@ for (const config of [...setups, ...others]) {
 const stuck = { sharp: { main: 20, v1: 24, v2: 12, v3: 18, v4: 18 }, stops: { v1: 8 }, jitter: 0 };
 
 test('1° bloccato: stato, fine corsa ricordato e posizioni consigliate verificate', () => {
-  const { s, log, result } = play(setups[0], stuck);
+  const { s, log, fingerings } = play(setups[0], stuck);
   assert.equal(log.statuses.v1, 'stuck');
   assert.equal(s.limits.v1, 8);
   assert.ok(log.played > 0);
-  for (const f of result.fingerings) {
-    assert.ok(Math.abs(f.normalError) > 10);
-    if (f.pick) assert.ok(Math.abs(f.normalError) - Math.abs(f.pickError) >= 8);
-  }
-  assert.ok(result.fingerings.some((f) => f.pick && f.measured));
+  for (const f of fingerings) if (f.pick) assert.ok(Math.abs(f.normalError) - Math.abs(f.pickError) >= 8);
+  assert.ok(fingerings.some((f) => f.pick && f.measured));
 });
 
 test('la volta dopo il consiglio si ferma al fine corsa noto', () => {
@@ -245,10 +282,10 @@ test('la volta dopo il consiglio si ferma al fine corsa noto', () => {
 });
 
 test('ritocco rifiutato: le pompe restano ferme, le alternative si vedono come stime', () => {
-  const { s, log, result } = play(setups[0], stuck, { decline: true });
-  assert.deepEqual(s.positions, log.before);
-  assert.ok(result.fingerings.length > 0);
-  assert.ok(result.fingerings.every((f) => !f.measured));
+  const { s, log, fingerings } = play(setups[0], stuck, { decline: true });
+  assert.deepEqual({ ...s.positions, main: 0 }, { ...log.before, main: 0 });
+  assert.ok(fingerings.some((f) => f.pick));
+  assert.ok(fingerings.every((f) => !f.measured));
 });
 
 test('generale crescente a fine corsa: i pistoni seguono l’intonatore', () => {
@@ -264,11 +301,9 @@ test('nessuna pompa bloccata, o solo generale calante: nessun ritocco', () => {
   const cold = play(setups[0], { sharp: { main: -15, v1: 12, v2: 12, v3: 12, v4: 12 }, jitter: 0 });
   assert.equal(cold.log.statuses.main, 'flat');
   assert.equal(cold.log.retouches, 0);
-  assert.equal(cold.result.fingerings, null);
 });
 
-// Nel caso crescente entrambe le pompe sono già al limite stimato o oltre.
-// Nel caso calante c’è spazio per un solo ritocco verso l’interno.
+// La verifica trova le pompe fuori posto: si corregge una volta sola, senza superare la corsa stimata.
 for (const offset of [14, -14]) test(`ritocco con scarto ${offset} cent: rispetta la corsa e non si ripete`, () => {
   const s = new Session(setups[1]);
   const v = new VirtualInstrument(s.instrument, 442, { sharp: { main: 24, v1: 22 }, stops: { v1: 16 }, response: 0.85, jitter: 0 });
@@ -276,10 +311,10 @@ for (const offset of [14, -14]) test(`ritocco con scarto ${offset} cent: rispett
   for (let i = 0; i < 300 && s.phase !== 'done'; i++) {
     if (s.phase === 'measure') {
       const { partial, press, midi, slideId } = s.note;
-      const off = s.retouch && slideId ? offset : 0;
+      const off = s.stage === 'retouch' && slideId ? offset : 0;
       s.addTake(centsBetween(v.frequency(partial, press), midiToHz(midi, 442)) + off);
     } else if (s.phase === 'retouch') {
-      if (s.retouch.stage === 'fix') {
+      if (s.retouch.round === 'fix') {
         fixes++;
         for (const [id, mm] of Object.entries(s.retouch.moves)) assert.ok(mm <= s.slides.find((x) => x.id === id).longPull, `${id} a ${mm} mm`);
       }
@@ -290,5 +325,5 @@ for (const offset of [14, -14]) test(`ritocco con scarto ${offset} cent: rispett
     v.positions = { ...s.positions };
   }
   assert.equal(s.phase, 'done');
-  assert.equal(fixes, offset > 0 ? 0 : 1);
+  assert.equal(fixes, 1);
 });

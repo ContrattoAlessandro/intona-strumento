@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configFromId, noteInfo, optionsFor, resolveInstrument, variantId } from '../www/js/instruments.js';
+import {
+  configFromId, controlNote, naturalOffset, noteInfo, optionsFor, resolveInstrument, variantId,
+} from '../www/js/instruments.js';
 import { allConfigs, configOf, variant } from './helpers.mjs';
 
 test('il catalogo è completo e ogni variante ha un nome e un identificativo propri', () => {
@@ -14,6 +16,25 @@ test('il catalogo è completo e ogni variante ha un nome e un identificativo pro
     for (const s of i.slides) assert.ok(s.longPull >= 4 && s.hint !== '', `${i.title} ${s.id} ${s.longPull}`);
     assert.ok(i.reading);
   }
+});
+
+test('ogni pompa ha un indizio per riconoscerla, tranne quinta e sesta e le ritorte', () => {
+  for (const i of allConfigs().map(resolveInstrument)) {
+    for (const s of i.slides) assert.ok(i.coulisse && s.valve ? true : s.valve > 4 || s.hint?.endsWith('.'), `${i.title} ${s.id}`);
+  }
+  assert.match(variant('tuba', { build: '4', action: 'cilindri' }).slides[1].hint, /cilindri/);
+});
+
+test('nota di controllo: la più importante fra quelle a vuoto', () => {
+  assert.deepEqual([controlNote(variant('euphonium')).midi, controlNote(variant('euphonium')).press], [58, []]);
+  const corno = variant('corno', { key: 'doppio' });
+  assert.equal(controlNote(corno, 0).midi, 58);
+  assert.equal(controlNote(corno, 1).midi, 60);
+});
+
+test('scarto naturale degli armonici', () => {
+  const near = (partial, cents) => assert.ok(Math.abs(naturalOffset(partial) - cents) < 0.05, `${partial}: ${naturalOffset(partial)}`);
+  near(2, 0); near(3, 1.96); near(5, -13.69); near(8, 0); near(9, 3.91);
 });
 
 test('le scelte impossibili si correggono', () => {
